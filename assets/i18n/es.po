@@ -639,27 +639,27 @@ msgstr "Orden original, invertido"
 #: src/ui/widgets.rs:2676
 msgctxt "column heading"
 msgid "TITLE"
-msgstr "TÍTULO"
+msgstr "Título"
 
 #: src/ui/widgets.rs:2705
 msgctxt "column heading"
 msgid "ALBUM"
-msgstr "ÁLBUM"
+msgstr "Álbum"
 
 #: src/ui/widgets.rs:2714
 msgctxt "column heading"
 msgid "ADDED BY"
-msgstr "AÑADIDA POR"
+msgstr "Agregada por"
 
 #: src/ui/widgets.rs:2723
 msgctxt "column heading"
 msgid "DATE ADDED"
-msgstr "FECHA DE ADICIÓN"
+msgstr "Fecha en que se agregó"
 
 #: src/ui/widgets.rs:2732
 msgctxt "column heading"
 msgid "PLAYS"
-msgstr "REPRODUCCIONES"
+msgstr "Reproducciones"
 
 #: src/ui/widgets.rs:2753 src/ui/widgets.rs:2783
 msgid "Sort by duration"

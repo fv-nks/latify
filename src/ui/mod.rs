@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 pub mod artist;
+mod aurora;
 pub mod collection;
 pub(crate) mod devices;
 mod dialogs;
@@ -24,10 +25,17 @@ pub mod show;
 pub mod sidebar;
 pub mod skin_cards;
 mod soloist;
+mod stage;
+mod surco;
+mod surco_artist;
 pub mod topbar;
 mod update;
+pub(crate) mod visuals;
+pub(crate) mod voyage;
 pub mod widgets;
 pub mod winamp;
+#[cfg(all(test, feature = "demo"))]
+pub(crate) use surco::visible as surco_cover_shown;
 
 use egui::{Align2, Color32, Context, CornerRadius, Frame, Id, Margin, Rect, Stroke, vec2};
 
@@ -80,6 +88,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
         return;
     }
+    if app.lyrics_fullscreen.is_none() {
+        voyage::prepare(app, ui);
+        voyage::put_away(app, ui);
+    } else if voyage::is_alone(app) {
+        voyage::alone(app, ui);
+        devices::popup(app, ctx);
+        dialogs::show(app, ctx);
+        toasts(app, ctx, theme::PLAYER_BAR_HEIGHT + 16.0);
+        return;
+    }
     if titlebar_spans_window(cfg!(target_os = "macos"), fastframe_titlebar::enabled()) {
         fastframe_titlebar::drag(
             ui,
@@ -92,10 +110,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ),
         );
     }
+    if app.lyrics_fullscreen.is_none() {
+        let height = theme::top_bar_height() + theme::titlebar_inset(ui.ctx());
+        ui.painter()
+            .rect_filled(ui.max_rect(), 0.0, app.palette.chrome());
+        egui::Panel::top("surco-navbar")
+            .exact_size(height)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(app.palette.chrome()))
+            .show(ui, |ui| topbar::show(app, ui));
+    }
+    let full = app.lyrics_fullscreen.is_some();
+    // One picture behind the words and the player bar alike.
+    let visuals = full && voyage::behind(app, ui);
     player_bar::show(app, ui);
-    if app.lyrics_fullscreen.is_some() {
-        lyrics::fullscreen(app, ui);
+    if full {
+        lyrics::fullscreen(app, ui, visuals);
+    } else if app.surco_stage {
+        if app.show_queue_panel {
+            queue::side_panel(app, ui);
+        } else if app.show_friends_panel {
+            friends::side_panel(app, ui);
+        } else if surco::visible(app, ui.available_width()) {
+            surco::column(app, ui);
+        }
+        stage::show(app, ui);
     } else {
+        let show_cover = surco::visible(app, ui.available_width());
         if app.settings.sidebar_visible {
             sidebar::show(app, ui);
         }
@@ -107,6 +149,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         if app.show_friends_panel {
             friends::side_panel(app, ui);
+        }
+        if show_cover {
+            surco::column(app, ui);
         }
         central(app, ui);
     }
@@ -151,7 +196,7 @@ fn keep_room_for_panels(app: &App, ctx: &Context) {
     let panels = app.lyrics_fullscreen.is_none();
     let width = main_min_width(
         topbar::least_width(ctx),
-        panels && app.settings.sidebar_visible,
+        panels && !app.surco_stage && app.settings.sidebar_visible,
         panels && (app.show_queue_panel || app.show_lyrics_panel || app.show_friends_panel),
     )
     .round();
@@ -265,9 +310,10 @@ where
     }
 }
 
-fn page_tint(app: &mut App) -> Option<Color32> {
+/// The small cover that gives the open page its colours.
+fn page_image(app: &App) -> Option<String> {
     let page = app.page().clone();
-    let image = match &page {
+    match &page {
         Page::Playlist(id) => app
             .playlist_pages
             .get(id)
@@ -297,14 +343,18 @@ fn page_tint(app: &mut App) -> Option<Color32> {
             .and_then(|show| pick_image(&show.images, 64))
             .map(str::to_string),
         Page::Radio(seed) => pick_image(&app.radio_images(seed), 64).map(str::to_string),
-        Page::LikedSongs => {
-            return app
-                .settings
-                .accent_from_art
-                .then_some(Color32::from_rgb(0x50, 0x38, 0xc8));
-        }
         _ => None,
-    };
+    }
+}
+
+fn page_tint(app: &mut App) -> Option<Color32> {
+    if *app.page() == Page::LikedSongs {
+        return app
+            .settings
+            .accent_from_art
+            .then_some(Color32::from_rgb(0x50, 0x38, 0xc8));
+    }
+    let image = page_image(app);
     if !app.settings.accent_from_art && image.is_some() {
         return None;
     }
@@ -316,9 +366,31 @@ fn page_tint(app: &mut App) -> Option<Color32> {
 
 fn central(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let tint = page_tint(app);
+    let tint = if matches!(app.page(), Page::Home) && palette.dark {
+        Some(Color32::from_gray(55))
+    } else {
+        page_tint(app)
+    };
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(palette.window))
+        .frame(
+            Frame::new()
+                .fill(palette.window)
+                .corner_radius(8)
+                .outer_margin(Margin {
+                    top: 0,
+                    bottom: 0,
+                    left: if app.settings.sidebar_visible { 0 } else { 8 },
+                    right: if app.show_queue_panel
+                        || app.show_lyrics_panel
+                        || app.show_friends_panel
+                        || surco::visible(app, ui.ctx().content_rect().width())
+                    {
+                        0
+                    } else {
+                        8
+                    },
+                }),
+        )
         .show(ui, |ui| {
             let rect = ui.max_rect();
             let page = app.page().clone();
@@ -339,14 +411,22 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             // Countdown pages own their hero gradient. The generic artwork wash
             // otherwise leaves an unrelated color band behind the search bar.
             if !countdown && let Some((top, bottom)) = header_wash(&palette, overview, tint) {
-                widgets::paint_vertical_gradient(ui, header_rect(rect, scrolled), top, bottom);
+                let header = header_rect(rect, scrolled);
+                // White words need the dark palettes; overviews stay calm.
+                match tint.filter(|_| palette.dark && !overview) {
+                    Some(tint) => {
+                        let image = page_image(app);
+                        aurora::header(app, ui, header, rect, tint, image.as_deref());
+                    }
+                    None => widgets::paint_vertical_gradient(ui, header, top, bottom),
+                }
             }
             ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
             // egui fades a scrolled page's edge into the panel's plain
             // colour, which shows as a pale band over a cover's tint; the
             // page casts a shadow under the header instead.
             ui.spacing_mut().scroll.fade.strength = 0.0;
-            topbar::show(app, ui);
+
             // One banner at a time: a song that will not play matters more
             // than a slow app, which waits its turn.
             if app.dialog.is_none() && page != Page::Settings {
@@ -371,9 +451,17 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                 |ui| {
                     Frame::new()
                         .inner_margin(Margin {
-                            left: widgets::PAGE_PADDING as i8,
-                            right: widgets::PAGE_PADDING as i8,
-                            top: 4,
+                            left: if page == Page::Home && ui.available_width() > 780.0 {
+                                40
+                            } else {
+                                widgets::PAGE_PADDING as i8
+                            },
+                            right: if page == Page::Home && ui.available_width() > 780.0 {
+                                40
+                            } else {
+                                widgets::PAGE_PADDING as i8
+                            },
+                            top: if page == Page::Home { 20 } else { 16 },
                             bottom: 48,
                         })
                         .show(ui, |ui| {
@@ -722,6 +810,26 @@ pub fn blend(base: Color32, tint: Color32, amount: f32) -> Color32 {
     color
 }
 
+/// A steady toast needs no high-refresh frames until its fade-out.
+fn toast_frame(age: std::time::Duration, reduced: bool) -> (f32, std::time::Duration) {
+    use std::time::Duration;
+    const APPEAR: Duration = Duration::from_millis(150);
+    const FADE: Duration = Duration::from_millis(2800);
+    const END: Duration = Duration::from_millis(3200);
+    if reduced {
+        (1.0, END.saturating_sub(age))
+    } else if age < APPEAR {
+        (age.as_secs_f32() / APPEAR.as_secs_f32(), Duration::ZERO)
+    } else if age < FADE {
+        (1.0, FADE - age)
+    } else {
+        (
+            END.saturating_sub(age).as_secs_f32() / (END - FADE).as_secs_f32(),
+            Duration::ZERO,
+        )
+    }
+}
+
 fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
     if app.toasts.is_empty() {
         return;
@@ -734,14 +842,8 @@ fn toasts(app: &mut App, ctx: &egui::Context, bottom_offset: f32) {
         .show(ctx, |ui| {
             ui.spacing_mut().item_spacing.y = 8.0;
             for toast in &app.toasts {
-                let age = toast.created.elapsed().as_secs_f32();
-                let alpha = if age < 0.15 {
-                    age / 0.15
-                } else if age > 2.8 {
-                    ((3.2 - age) / 0.4).clamp(0.0, 1.0)
-                } else {
-                    1.0
-                };
+                let (alpha, next) = toast_frame(toast.created.elapsed(), app.motion.reduced());
+                ctx.request_repaint_after(next);
                 ui.set_opacity(alpha);
                 Frame::new()
                     .fill(palette.overlay)
@@ -789,6 +891,17 @@ mod window_chrome_tests {
         right: 3.0 * 36.0 + 5.0,
         height: theme::CUSTOM_TOP_BAR_HEIGHT,
     };
+
+    #[test]
+    fn notification_frames_sleep_until_something_moves() {
+        use std::time::Duration;
+        let age = Duration::from_millis;
+        assert_eq!(toast_frame(age(150), false), (1.0, age(2650)));
+        assert_eq!(toast_frame(age(100), true), (1.0, age(3100)));
+        assert_eq!(toast_frame(age(75), false), (0.5, age(0)));
+        assert_eq!(toast_frame(age(3000), false), (0.5, age(0)));
+        assert_eq!(toast_frame(age(3200), false), (0.0, age(0)));
+    }
 
     #[test]
     fn the_side_panels_drag_a_window_without_a_native_title_bar() {

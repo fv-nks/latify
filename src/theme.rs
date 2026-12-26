@@ -40,25 +40,41 @@ pub struct Palette {
 
 impl Palette {
     pub fn dark() -> Self {
+        Self::surco(None)
+    }
+
+    /// Dark graphite and optional tinted panels, with a dark enough
+    /// background to preserve contrast for secondary labels.
+    pub fn surco(background: Option<[u8; 3]>) -> Self {
+        let [r, g, b] = background.unwrap_or([18; 3]).map(|channel| channel.min(72));
+        let tone = |delta: u8| Color32::from_rgb(r + delta, g + delta, b + delta);
         Self {
+            window: tone(0),
+            panel: tone(0),
+            surface: tone(13),
+            surface_hover: tone(28),
+            surface_active: tone(40),
+            outline: tone(32),
+            text: Color32::WHITE,
+            secondary: Color32::from_gray(if r.max(g).max(b) > 48 { 207 } else { 179 }),
+            dim: Color32::from_gray(155),
+            accent: Color32::from_rgb(30, 215, 96),
+            accent_hover: Color32::from_rgb(62, 230, 120),
+            on_accent: Color32::BLACK,
+            overlay: tone(22),
             dark: true,
-            window: Color32::from_rgb(0x0f, 0x11, 0x14),
-            panel: Color32::from_rgb(0x15, 0x18, 0x1c),
-            surface: Color32::from_rgb(0x1d, 0x21, 0x27),
-            surface_hover: Color32::from_rgb(0x26, 0x2b, 0x33),
-            surface_active: Color32::from_rgb(0x2f, 0x35, 0x3f),
-            outline: Color32::from_rgb(0x2a, 0x30, 0x38),
-            text: Color32::from_rgb(0xf2, 0xf4, 0xf6),
-            secondary: Color32::from_rgb(0xa9, 0xb1, 0xbc),
-            dim: Color32::from_rgb(0x6e, 0x77, 0x84),
-            accent: Color32::from_rgb(0x1e, 0xd7, 0x60),
-            accent_hover: Color32::from_rgb(0x3c, 0xe8, 0x7a),
-            on_accent: Color32::from_rgb(0x0a, 0x14, 0x0e),
             danger: Color32::from_rgb(0xf5, 0x71, 0x7f),
             warning: Color32::from_rgb(0xf2, 0xb8, 0x5c),
-            overlay: Color32::from_rgb(0x22, 0x27, 0x2e),
             shadow: Color32::from_black_alpha(140),
             tint: Color32::TRANSPARENT,
+        }
+    }
+
+    pub fn chrome(&self) -> Color32 {
+        if self.dark {
+            Color32::BLACK
+        } else {
+            self.surface
         }
     }
 
@@ -266,7 +282,7 @@ pub const PLAYER_BAR_HEIGHT: f32 = 88.0;
 /// has to suit the other, or the window would jump on the swap.
 pub const SIDE_PANEL_MIN_WIDTH: f32 = 280.0;
 pub const TOP_BAR_HEIGHT: f32 = 56.0;
-pub const CUSTOM_TOP_BAR_HEIGHT: f32 = 48.0;
+pub const CUSTOM_TOP_BAR_HEIGHT: f32 = 64.0;
 
 /// Keep the custom Windows header close to its 36-point caption controls.
 /// Linux's custom title bar keeps the ordinary height.
@@ -307,6 +323,13 @@ pub fn bold(size: f32) -> egui::FontId {
     fastframe_fonts::Weight::Bold.font_id(size)
 }
 
+/// Inter's bold, which the lyrics keep: Figtree draws the rest.
+pub fn lyric(size: f32) -> egui::FontId {
+    egui::FontId::new(size, egui::FontFamily::Name(LYRIC_FACE.into()))
+}
+
+const LYRIC_FACE: &str = "surco-lyrics";
+
 /// How the desktop renders text, read once per process.
 ///
 /// Tests use the platform's default instead of asking the desktop, so they
@@ -325,7 +348,41 @@ pub fn text_rendering() -> fastframe_text::TextRendering {
 
 /// Install fonts, icons, and the base style once.
 pub fn install(ctx: &egui::Context) {
-    install_fonts(ctx);
+    install_fonts(ctx, true);
+    install_pictures(ctx);
+}
+
+/// Whether the installed fonts have been gone through.
+static FONTS_FOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// As [`install`], for a window that must not wait. Faces for scripts the
+/// interface font does not draw are looked for in every installed font, which
+/// takes seconds from a disk still busy with the start of the computer. They
+/// join the others when they are found.
+pub fn open(ctx: &egui::Context) {
+    use std::sync::atomic::Ordering::Relaxed;
+    let found = FONTS_FOUND.load(Relaxed);
+    install_fonts(ctx, found);
+    install_pictures(ctx);
+    if found {
+        return;
+    }
+    let ctx = ctx.clone();
+    let looking = std::thread::Builder::new()
+        .name("latify-fonts".into())
+        .spawn(move || {
+            fastframe_fonts::system::fallbacks();
+            FONTS_FOUND.store(true, Relaxed);
+            install_fonts(&ctx, true);
+            ctx.request_repaint();
+            crate::surco_start::reached("other scripts can be drawn");
+        });
+    if let Err(error) = looking {
+        log::warn!("the installed fonts were not looked through: {error}");
+    }
+}
+
+fn install_pictures(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
     fastframe_icons::install::<Icon>(ctx);
     fastframe_titlebar::install(ctx);
@@ -454,14 +511,59 @@ fn apply_to_style(style: &mut egui::Style, palette: &Palette) {
 /// (so every emoji wears the same style, ahead of egui's own pair), then the
 /// installed faces for the scripts Inter lacks, drawn the way the desktop
 /// renders text.
-fn install_fonts(ctx: &egui::Context) {
+fn install_fonts(ctx: &egui::Context, installed: bool) {
     let emoji = egui::FontData::from_static(include_bytes!("../assets/fonts/NotoEmoji.ttf"));
     // fastframe after eef4014 draws the platform's face by default;
     // Spotifast keeps Inter.
     let mut fonts = fastframe_fonts::FontSetup::default()
         .primary(fastframe_fonts::Primary::Inter)
         .companion("noto_emoji", std::sync::Arc::new(emoji))
+        .system_fallbacks(installed)
         .definitions();
+    // Preserve Fastframe's complete fallback chains and Unicode coverage.
+    use fastframe_fonts::Weight;
+    let bold = Weight::Bold.name();
+    if let Some(inter) = fonts.font_data.get(bold).cloned()
+        && let Some(faces) = fonts.families.get(&self::bold(1.0).family).cloned()
+    {
+        fonts.font_data.insert(LYRIC_FACE.into(), inter);
+        let faces = faces
+            .into_iter()
+            .map(|face| {
+                if face == bold {
+                    LYRIC_FACE.into()
+                } else {
+                    face
+                }
+            })
+            .collect();
+        fonts
+            .families
+            .insert(egui::FontFamily::Name(LYRIC_FACE.into()), faces);
+    }
+    for (weight, data) in [
+        (
+            Weight::Regular,
+            include_bytes!("../assets/fonts/Figtree-420.ttf").as_slice(),
+        ),
+        (
+            Weight::Medium,
+            include_bytes!("../assets/fonts/Figtree-520.ttf").as_slice(),
+        ),
+        (
+            Weight::SemiBold,
+            include_bytes!("../assets/fonts/Figtree-660.ttf").as_slice(),
+        ),
+        (
+            Weight::Bold,
+            include_bytes!("../assets/fonts/Figtree-790.ttf").as_slice(),
+        ),
+    ] {
+        fonts.font_data.insert(
+            weight.name().to_string(),
+            std::sync::Arc::new(egui::FontData::from_static(data)),
+        );
+    }
     text_rendering().apply_to(&mut fonts);
     ctx.set_fonts(fonts);
 }
@@ -488,7 +590,7 @@ fastframe_icons::icons! {
         CircleAlert => lucide "circle-alert",
         CircleCheck => lucide "circle-check",
         CirclePlay => "circle-play",
-        CirclePlus => "circle-plus",
+        CirclePlus => "studio-circle-plus",
         CircleX => lucide "circle-x",
         Clock => lucide "clock",
         Compass => "compass",
@@ -506,6 +608,11 @@ fastframe_icons::icons! {
         Heart => "heart",
         HeartFilled => "heart-filled",
         House => "house",
+        NowPanel => "now-panel",
+        Connect => "connect",
+        Swatch => "swatch",
+        HomeFilled => "home-filled",
+        SavedDisc => "saved-disc",
         Info => lucide "info",
         Laptop => "laptop",
         Library => "library",
@@ -518,7 +625,7 @@ fastframe_icons::icons! {
         Loader => "loader-circle",
         Lock => lucide "lock",
         LogOut => lucide "log-out",
-        Mic => lucide "mic",
+        Mic => "studio-mic",
         Minus => lucide "minus",
         Monitor => lucide "monitor",
         Moon => lucide "moon",
@@ -536,7 +643,7 @@ fastframe_icons::icons! {
         Refresh => lucide "refresh-cw",
         Repeat => "repeat",
         Repeat1 => "repeat-1",
-        Search => lucide "search",
+        Search => "studio-search",
         Settings => lucide "settings",
         Shrink => "shrink",
         Shuffle => "shuffle",
@@ -555,7 +662,7 @@ fastframe_icons::icons! {
         TrendingUp => "trending-up",
         Tv => "tv",
         User => lucide "user",
-        Users => lucide "users",
+        Users => "studio-friends",
         Volume => "volume",
         Volume1 => "volume-1",
         Volume2 => lucide "volume-2",
@@ -758,13 +865,11 @@ pub fn play_glyph_offset(icon: Icon, icon_size: f32) -> Vec2 {
     }
 }
 
-/// The app's mark, the same picture as the app icon: the polished green
-/// disc with the play triangle, rasterised once per size by
+/// The app's mark, the same picture as the app icon, rasterised once per size by
 /// `util::app_icon_rgba` and drawn wherever the app shows its logo.
 pub fn logo(ui: &egui::Ui, center: egui::Pos2, diameter: f32) {
     let ppp = ui.ctx().pixels_per_point();
-    // The raster keeps two pixels of margin on each side of the disc.
-    let pixels = (diameter * ppp).round() as usize + 4;
+    let pixels = (diameter * ppp / crate::surco_icon::DISC).round() as usize;
     let id = egui::Id::unique(("spotifast-logo", pixels));
     let texture = ui
         .ctx()
@@ -1182,7 +1287,7 @@ pub fn link(
 }
 
 pub fn section_title(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
-    text(ui, label, bold(17.0), palette.text)
+    text(ui, label, bold(24.0), palette.text)
 }
 
 pub fn subtle(ui: &mut egui::Ui, palette: &Palette, label: &str) -> Response {
@@ -1229,16 +1334,16 @@ pub(crate) mod tests {
             .values()
             .flat_map(|deltas| deltas.iter())
             .find_map(|delta| match &delta.image {
-                egui::ImageData::Color(image) if image.resolution() == [84, 84] => {
+                egui::ImageData::Color(image) if image.resolution() == [85, 85] => {
                     Some(image.clone())
                 }
                 _ => None,
             })
             .expect("the logo's texture");
-        let icon = crate::util::app_icon_rgba(84);
+        let icon = crate::util::app_icon_rgba(85);
         for (x, y) in [(42, 10), (47, 42), (42, 4)] {
-            let expected = &icon[(y * 84 + x) * 4..(y * 84 + x) * 4 + 4];
-            let got = uploaded.pixels()[y * 84 + x].to_srgba_unmultiplied();
+            let expected = &icon[(y * 85 + x) * 4..(y * 85 + x) * 4 + 4];
+            let got = uploaded.pixels()[y * 85 + x].to_srgba_unmultiplied();
             assert_eq!(&got[..], expected, "pixel {x},{y}");
         }
         output.textures_delta.clear();

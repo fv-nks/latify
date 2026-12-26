@@ -534,7 +534,7 @@ pub fn popup(app: &mut App, ctx: &egui::Context) {
                                 let is_soloist = device.id.is_some() && device.id == soloist_id;
                                 let active = device.id.is_some() && device.id == active_id;
                                 let name = if is_soloist {
-                                    gettext(locale, "This computer").into_owned()
+                                    if locale == crate::i18n::Locale::Spanish { "Este equipo".to_owned() } else { gettext(locale, "This computer").into_owned() }
                                 } else if is_local {
                                     // Translators: {name} is the name this computer uses in Spotify Connect.
                                     gettext(locale, "{name} (this computer)")

@@ -564,13 +564,19 @@ impl ApiClient {
 
         let mut attempt = 0;
         let queue_write = method == Method::POST && path == "/me/player/queue";
+        // The listener waits for these: they go ahead of pages being read.
+        let command = !queue_write && method != Method::GET && path.starts_with("/me/player");
         loop {
             attempt = u32::saturating_add(attempt, 1);
-            let permit = self
-                .limiter
-                .acquire()
-                .await
-                .map_err(|_| ApiError::NotSignedIn)?;
+            let permit = match command {
+                true => None,
+                false => Some(
+                    self.limiter
+                        .acquire()
+                        .await
+                        .map_err(|_| ApiError::NotSignedIn)?,
+                ),
+            };
             // After the permit: a 429 answered while this request queued has
             // extended the cooldown, and sending now would only earn another.
             self.wait_for_cooldown().await;
@@ -1780,6 +1786,38 @@ mod tests {
             Arc::new(|_| {}),
         ))));
         client
+    }
+
+    /// Pages being read hold every permit; what the listener asks goes ahead.
+    #[tokio::test]
+    async fn a_player_command_does_not_queue_behind_pages() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = client_with_token(
+            Some(format!("http://{}", listener.local_addr().unwrap())),
+            "test-only",
+        );
+        let _pages = client
+            .limiter
+            .acquire_many(MAX_IN_FLIGHT as u32)
+            .await
+            .unwrap();
+        let answer = async {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+        };
+        let both = async { tokio::join!(client.next(Some("soloist")), answer) };
+        let (sent, ()) = tokio::time::timeout(Duration::from_secs(5), both)
+            .await
+            .expect("no permit is needed");
+        sent.unwrap();
     }
 
     #[tokio::test]

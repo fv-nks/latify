@@ -52,7 +52,7 @@ pub(super) struct HeroImages<'a> {
 }
 
 /// The larger of the hero's two cover sizes.
-const HERO_ART: f32 = 212.0;
+pub(super) const HERO_ART: f32 = 200.0;
 
 /// The artwork widths a page header asks for on this display: its own
 /// cover, and the card's, which the page was likely opened from and so is
@@ -165,7 +165,13 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
             ui.spacing_mut().item_spacing.y = 6.0;
             ui.add_space(cover_size * 0.08);
             theme::text(ui, hero.kind.as_ref(), theme::medium(12.5), palette.text);
-            let mut size = if cover_size > 200.0 { 56.0 } else { 40.0 };
+            let mut size = if cover_size >= 200.0 {
+                84.0
+            } else if width > 300.0 {
+                60.0
+            } else {
+                44.0
+            };
             loop {
                 let galley = ui.painter().layout_no_wrap(
                     hero.title.to_string(),
@@ -175,7 +181,7 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 if galley.size().x <= width || size <= 22.0 {
                     break;
                 }
-                size -= 6.0;
+                size = (size - 6.0).max(22.0);
             }
             theme::text(ui, hero.title, theme::bold(size), palette.text);
             if let Some(description) = &hero.description
@@ -183,8 +189,10 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
             {
                 hero_description(app, ui, &palette, description);
             }
+            // Wrapped lines sit as close as text, not as controls.
+            ui.spacing_mut().interact_size.y = 18.0;
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing = vec2(4.0, 2.0);
                 if let Some(avatar) = &hero.avatar {
                     let size = 18.0;
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
@@ -204,7 +212,16 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 }
                 for (index, (text, page)) in hero.byline.iter().enumerate() {
                     if index > 0 {
-                        theme::text(ui, "•", theme::regular(13.5), palette.secondary);
+                        let font = theme::semibold(13.5);
+                        let next =
+                            ui.painter()
+                                .layout_no_wrap(format!("• {text}"), font, palette.text);
+                        // No separator left hanging at the end of a line.
+                        if next.size().x + 4.0 > ui.available_size_before_wrap().x {
+                            ui.end_row();
+                        } else {
+                            theme::text(ui, "•", theme::regular(13.5), palette.secondary);
+                        }
                     }
                     let response = match page {
                         Some(page) => {
@@ -333,7 +350,13 @@ pub fn actions_row(
     let palette = app.palette;
     let locale = app.locale;
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 18.0;
+        // Keep the complete More button visible beside the filter even
+        // between two open columns.
+        ui.spacing_mut().item_spacing.x = if ui.available_width() < 460.0 {
+            9.0
+        } else {
+            18.0
+        };
         if let Some(uri) = &actions.play_uri {
             let context_here = app.playing_context_uri().as_deref() == Some(uri.as_str());
             let now_playing_here = context_here && app.believed_playing();
@@ -513,7 +536,7 @@ pub fn actions_row(
                     egui::Id::unique(("collection-filter", actions.name)),
                     filter,
                     &gettext(locale, "Filter"),
-                    220.0,
+                    ui.available_width().clamp(80.0, 220.0),
                 );
             });
         }
@@ -952,7 +975,7 @@ fn song_columns(
                     .unwrap_or_default()
                     .into_owned(),
             )
-            .width(120.0)
+            .width(160.0)
             .min_width(60.0)
             .hide_below(wider_than(ADDED_FROM))
             .sortable()
@@ -967,7 +990,7 @@ fn song_columns(
                     .unwrap_or_default()
                     .into_owned(),
             )
-            .width(120.0)
+            .width(132.0)
             .min_width(60.0)
             .hide_below(wider_than(PLAYS_FROM))
             .sortable()
@@ -1466,12 +1489,10 @@ impl fastframe_ui::TableDelegate for SongRows<'_, '_> {
         }
         match key {
             column::NUMBER => {
-                // With no sort chosen the list already plays its own order,
-                // and the # says so: lit, its arrow pointing down the list.
+                // As in Spotify, a list in its own order highlights nothing.
                 let ascending = match sort {
-                    None => Some(true),
                     Some(sort) if sort.column == SortColumn::Index => Some(sort.ascending),
-                    Some(_) => None,
+                    _ => None,
                 };
                 let color = if ascending.is_some() {
                     palette.accent
@@ -3609,7 +3630,7 @@ fn song_count(locale: Locale, count: u32) -> String {
         "{count} songs",
         count,
     )
-    .replace("{count}", &util::format_count(count as u64))
+    .replace("{count}", &util::format_count(locale, count as u64))
 }
 
 /// `1,845,680 saves`, from the follower count Spotify's playlist view gives.
@@ -3621,7 +3642,7 @@ fn saves_text(locale: Locale, total: u64) -> String {
         "{count} saves",
         u32::try_from(total).unwrap_or(u32::MAX),
     )
-    .replace("{count}", &util::format_count(total))
+    .replace("{count}", &util::format_count(locale, total))
 }
 
 /// `1,234 songs, 2 hr 13 min` once the whole list is known.
@@ -3634,7 +3655,7 @@ pub(crate) fn songs_and_duration(locale: Locale, count: u32, duration_ms: u64) -
         "{count} songs, {duration}",
         count,
     )
-    .replace("{count}", &util::format_count(count as u64))
+    .replace("{count}", &util::format_count(locale, count as u64))
     .replace("{duration}", &util::format_total_ms(locale, duration_ms))
 }
 

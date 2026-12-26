@@ -153,6 +153,65 @@ fn artist(index: usize) -> Artist {
     }
 }
 
+fn about(index: usize) -> crate::surco_artist::ArtistAbout {
+    use crate::surco_artist::{ArtistAbout, City, WebLink};
+    let photo = |seed: usize, width: u32, height: u32| {
+        vec![Image {
+            url: format!("https://picsum.photos/seed/spotifast{seed}/{width}/{height}"),
+            width: Some(width),
+            height: Some(height),
+        }]
+    };
+    let header = photo(900 + index, 1600, 700);
+    let mut photos: Vec<_> = (0..6)
+        .map(|at| {
+            photo(
+                910 + index * 10 + at,
+                960,
+                if at % 2 == 0 { 640 } else { 960 },
+            )
+        })
+        .collect();
+    // As Spotify sends many: upright, and without its measures.
+    photos[1] = vec![Image {
+        url: format!(
+            "https://picsum.photos/seed/spotifast{}/640/960",
+            911 + index * 10
+        ),
+        width: None,
+        height: None,
+    }];
+    photos.push(header.clone());
+    ArtistAbout {
+        verified: true,
+        biography: "Una banda inventada para la demostración, que toca de noche y graba \
+                    con las ventanas abiertas. Empezó en un taller, con dos guitarras \
+                    prestadas y un teclado al que le faltaban tres teclas.\n\nSu tercer \
+                    disco se grabó en una semana de lluvia, y se nota. Desde entonces \
+                    cambian de instrumento en cada gira, para no aprenderse las canciones."
+            .into(),
+        header,
+        photos,
+        followers: Some(1_284_930),
+        monthly_listeners: Some(3_410_220),
+        world_rank: Some(312),
+        cities: [
+            ("Santiago, CL", 90_112),
+            ("Ciudad de México, MX", 81_409),
+            ("Londres, GB", 60_233),
+        ]
+        .map(|(name, listeners)| City {
+            name: name.into(),
+            listeners,
+        })
+        .to_vec(),
+        links: vec![WebLink {
+            name: "Instagram".into(),
+            url: "https://example.com".into(),
+        }],
+    }
+}
+
 fn album(index: usize) -> Album {
     let (name, artist_index, year) = ALBUMS[index % ALBUMS.len()];
     Album {
@@ -719,7 +778,7 @@ pub fn populate(app: &mut App) {
     app.devices = vec![
         Device {
             id: Some("local-demo".into()),
-            name: "Spotifast".into(),
+            name: "Latify".into(),
             is_active: false,
             is_restricted: false,
             volume_percent: Some(70),
@@ -1205,6 +1264,21 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     app.receive_recommendations(Err(error));
                 }
             }
+            "artist-about" | "artist-photos" => {
+                for index in 0..ARTISTS.len() {
+                    let artist = artist(index);
+                    app.artist_about
+                        .insert(artist.uri, std::sync::Arc::new(about(index)));
+                }
+                if surface == "artist-photos" {
+                    let artist = artist(0);
+                    app.dialog = Some(Dialog::ArtistAbout {
+                        uri: artist.uri,
+                        name: artist.name,
+                        photo: 1,
+                    });
+                }
+            }
             "artist-upcoming" => {
                 app.artist_prereleases.insert(
                     artist(0).uri,
@@ -1281,7 +1355,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                         total: 14_000_000,
                     },
                     "soloist-pairing" => Status::Pairing {
-                        name: "Spotifast Soloist (12345678)".into(),
+                        name: "Latify (12345678)".into(),
                         version: "1.3.10".into(),
                     },
                     "soloist-ready" | "soloist-playing" | "soloist-verifying" => {
@@ -1290,7 +1364,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                         if surface == "soloist-playing" {
                             let device = Device {
                                 id: app.soloist_device_id.clone(),
-                                name: "Spotifast Soloist (12345678)".into(),
+                                name: "Latify (12345678)".into(),
                                 kind: "speaker".into(),
                                 is_active: true,
                                 volume_percent: Some(62),
@@ -1307,7 +1381,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                             }
                         }
                         Status::Ready {
-                            name: "Spotifast Soloist (12345678)".into(),
+                            name: "Latify (12345678)".into(),
                             version: "1.3.10".into(),
                             expires: crate::soloist::install::now()
                                 + 75 * crate::soloist::install::DAY,
@@ -1599,7 +1673,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             "update" => {
                 app.update = Some(crate::updates::Release {
                     version: "0.7.1".into(),
-                    url: "https://spotifast.rocks/download/".into(),
+                    url: "https://github.com/fv-nks/latify/releases/latest".into(),
                     published_at: None,
                 });
             }
@@ -1611,7 +1685,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 };
                 app.update = Some(crate::updates::Release {
                     version: "0.18.0".into(),
-                    url: "https://github.com/crmne/spotifast/releases/tag/v0.18.0".into(),
+                    url: "https://github.com/fv-nks/latify/releases/tag/v0.18.0".into(),
                     published_at: None,
                 });
                 app.update_support = Some(Ok(installation.clone()));
@@ -1631,9 +1705,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 use crate::updates::{Manager, Notice, Route};
                 let version = "0.18.0";
                 let file = |name: &str| {
-                    format!(
-                        "https://github.com/crmne/spotifast/releases/download/v{version}/{name}"
-                    )
+                    format!("https://github.com/fv-nks/latify/releases/download/v{version}/{name}")
                 };
                 let managed = |manager, command: Option<&str>| Route::Managed {
                     manager,
@@ -1674,7 +1746,7 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 };
                 app.update = Some(crate::updates::Release {
                     version: version.into(),
-                    url: format!("https://github.com/crmne/spotifast/releases/tag/v{version}"),
+                    url: format!("https://github.com/fv-nks/latify/releases/tag/v{version}"),
                     published_at: None,
                 });
                 app.update_support = Some(Err(Notice {
@@ -1738,6 +1810,10 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
             "dark" => {
                 app.settings.theme = crate::settings::ThemeChoice::Dark;
                 app.actions.push(Action::SettingsChanged);
+            }
+            // The page of the full-screen designs.
+            "surco-designs" => {
+                app.winamp.demo_settings_filter = Some("Visual".into());
             }
             // Settings filtered down to the skin cards.
             "settings-skins" => {
@@ -1941,6 +2017,12 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                     },
                 );
             }
+            "stage" => {
+                app.lyrics_uri = app.now_playing().map(|now| now.uri);
+                app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
+                app.lyrics_following = true;
+                app.surco_stage = true;
+            }
             "lyrics" | "lyrics-fullscreen" => {
                 app.lyrics_uri = app.now_playing().map(|now| now.uri);
                 app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
@@ -1958,9 +2040,22 @@ pub fn apply_flags(app: &mut App, page: Option<&str>, show: Option<&str>) {
                 lyrics.instrumental = surface == "lyrics-fullscreen-instrumental";
                 app.lyrics = Loadable::Loaded(Some(lyrics));
                 app.lyrics_following = true;
-                app.show_lyrics_panel = true;
                 app.lyrics_fullscreen = Some(false);
             }
+            // Full screen with nothing but the visuals. Give it after a
+            // full-screen surface.
+            // Another sample song, for the colours of its cover. Give it first.
+            "song-1" | "song-2" | "song-3" | "song-4" | "song-5" | "song-6" => {
+                let at = surface[5..].parse().unwrap_or(1);
+                let song = app
+                    .playlist_pages
+                    .get("pl1")
+                    .and_then(|page| page.items.items.get(at)?.item.clone());
+                if let Some(remote) = &mut app.remote {
+                    remote.state.item = song;
+                }
+            }
+            "surco-visuals" => app.settings.surco_visuals_only = true,
             // Emoji in titles, artists, playlist names and lyrics: joined
             // sequences, skin tones, flags and keycaps. Give it after
             // `lyrics` to put emoji in the words too.
@@ -2113,6 +2208,13 @@ mod tests {
     use crate::settings::Settings;
     use std::sync::Arc;
 
+    /// Most of these tests are about the playlists, and the library opens on
+    /// the albums.
+    fn on_playlists(ctx: &egui::Context) {
+        let shelf = crate::settings::LibraryShelf::Playlists;
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("sidebar-filter"), shelf));
+    }
+
     fn accessible_app(name: &str) -> (egui::Context, App) {
         let root =
             std::env::temp_dir().join(format!("spotifast-a11y-{name}-{}", std::process::id()));
@@ -2137,6 +2239,7 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        on_playlists(&ctx);
         // These frames never advance the clock or take pictures.
         app.reveal_theme_changes = false;
         (ctx, app)
@@ -2423,6 +2526,120 @@ mod tests {
             repeat: false,
             modifiers,
         }
+    }
+
+    #[test]
+    fn surco_lyrics_preserve_the_side_panel_and_the_song() {
+        let (ctx, mut app) = accessible_app("surco-stage");
+        let uri = app.now_playing().unwrap().uri;
+        app.apply(Action::ToggleFriendsPanel, &ctx);
+        apply_flags(&mut app, None, Some("stage"));
+        for _ in 0..3 {
+            accessible_frame(&ctx, &mut app, vec![]);
+        }
+        assert!(app.surco_stage && app.show_friends_panel);
+        assert!(app.lyrics_line_shown.is_some());
+        app.apply(Action::ToggleQueuePanel, &ctx);
+        assert!(app.surco_stage && app.show_queue_panel);
+        app.apply(Action::Back, &ctx);
+        assert!(!app.surco_stage && app.show_queue_panel);
+        assert_eq!(app.now_playing().unwrap().uri, uri);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn surco_keeps_playback_when_switching_between_art_queue_and_friends() {
+        use egui::accesskit::{Action as A, Role};
+        let (ctx, mut app) = accessible_app("surco-panels");
+        let song = app.now_playing().unwrap();
+        let click = |app: &mut App, name: &str| {
+            accessible_frame(&ctx, app, vec![]);
+            let tree = accessible_frame(&ctx, app, vec![]);
+            let id = accessible_node(&tree, name, Role::Button);
+            accessible_frame(&ctx, app, vec![accessible_action(id, A::Click, None)]);
+        };
+        click(&mut app, "Listening activity");
+        assert!(app.show_friends_panel && !app.show_queue_panel);
+        click(&mut app, "Now playing view");
+        assert!(!app.show_friends_panel && !app.settings.surco_cover_hidden);
+        click(&mut app, "Queue");
+        assert!(app.show_queue_panel && !app.show_friends_panel);
+        click(&mut app, "Now playing view");
+        assert!(!app.show_queue_panel && !app.settings.surco_cover_hidden);
+        click(&mut app, "Now playing view");
+        assert!(app.settings.surco_cover_hidden);
+        click(&mut app, "Now playing view");
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        accessible_node(&tree, &song.album_name, Role::Button);
+        assert_eq!(app.now_playing().unwrap().uri, song.uri);
+        assert_eq!(app.believed_playing(), song.playing);
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn surco_saved_button_opens_checklist_and_never_unlikes_on_open() {
+        use egui::accesskit::{Action as A, Role};
+        let (ctx, mut app) = accessible_app("surco-save-menu");
+        app.backend.set_offline(true);
+        let uri = app.now_playing().unwrap().uri;
+        app.saved.insert(uri.clone(), true);
+        accessible_frame(&ctx, &mut app, vec![]);
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let id = accessible_node(&tree, "Edit this song's playlists", Role::Button);
+        accessible_frame(&ctx, &mut app, vec![accessible_action(id, A::Click, None)]);
+        accessible_frame(&ctx, &mut app, vec![]);
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        accessible_node(&tree, "Done", Role::Button);
+        assert_eq!(app.is_saved(&uri), Some(true));
+        accessible_frame(
+            &ctx,
+            &mut app,
+            vec![keyboard(egui::Key::Escape, egui::Modifiers::NONE)],
+        );
+        assert_eq!(app.is_saved(&uri), Some(true));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn surco_palette_menu_applies_named_preset() {
+        use egui::accesskit::{Action as A, Role};
+        let (ctx, mut app) = accessible_app("surco-palette");
+        for name in ["Change the background", "Forest"] {
+            accessible_frame(&ctx, &mut app, vec![]);
+            let tree = accessible_frame(&ctx, &mut app, vec![]);
+            let id = accessible_node(&tree, name, Role::Button);
+            accessible_frame(&ctx, &mut app, vec![accessible_action(id, A::Click, None)]);
+        }
+        accessible_frame(&ctx, &mut app, vec![]);
+        assert_eq!(app.settings.surco_background, Some([12, 37, 30]));
+        assert_eq!(app.palette.panel, egui::Color32::from_rgb(12, 37, 30));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn surco_pick_colour_retains_readable_text_and_separate_preferences() {
+        let (ctx, mut app) = accessible_app("surco-colours");
+        let original = app.settings.soloist_quality;
+        let path = app.dirs.settings_file();
+        assert!(path.ends_with("surco.json"));
+        app.actions
+            .push(Action::SetSurcoBackground(Some([16, 26, 44])));
+        app.actions.push(Action::ToggleSurcoCover);
+        for _ in 0..3 {
+            accessible_frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.palette.panel, egui::Color32::from_rgb(16, 26, 44));
+        assert_eq!(app.palette.text, egui::Color32::WHITE);
+        let restored: Settings = serde_json::from_str(&app.settings.encode().unwrap()).unwrap();
+        assert_eq!(restored.surco_background, Some([16, 26, 44]));
+        assert!(restored.surco_cover_hidden);
+        assert_eq!(restored.soloist_quality, original);
+        app.actions.push(Action::SetSurcoBackground(None));
+        for _ in 0..3 {
+            accessible_frame(&ctx, &mut app, vec![]);
+        }
+        assert_eq!(app.palette.panel, egui::Color32::from_gray(18));
+        app.backend.shutdown();
     }
 
     #[test]
@@ -2731,7 +2948,11 @@ mod tests {
             accessible_frame(&ctx, &mut app, vec![]);
             let tree = accessible_frame(&ctx, &mut app, vec![]);
             let home = accessible_node(&tree, &gettext(locale, "Home"), Role::Button);
-            let search = accessible_node(&tree, &gettext(locale, "Search"), Role::Button);
+            let search = accessible_node(
+                &tree,
+                &gettext(locale, "What do you want to play?"),
+                Role::TextInput,
+            );
             accessible_node(&tree, &gettext(locale, "Create a playlist"), Role::Button);
             accessible_node(&tree, &gettext(locale, "Albums"), Role::Button);
             accessible_node(&tree, &gettext(locale, "Artists"), Role::Button);
@@ -3055,6 +3276,104 @@ mod tests {
             assert!(!app.show_queue_panel);
             app.backend.shutdown();
         }
+    }
+
+    #[test]
+    fn surco_stage_follows_lyrics_and_keeps_the_side_panel() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+        let (ctx, mut app) = accessible_app("surco-stage");
+        app.show_friends_panel = true;
+        app.lyrics_uri = app.now_playing().map(|now| now.uri);
+        app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
+        app.apply(Action::ToggleSurcoLyrics, &ctx);
+        assert!(app.surco_stage && app.show_friends_panel && app.lyrics_following);
+        accessible_frame(&ctx, &mut app, vec![]);
+        app.lyrics_following = false;
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let follow = accessible_node(&tree, "Follow the lyrics", Role::Button);
+        accessible_frame(
+            &ctx,
+            &mut app,
+            vec![accessible_action(follow, AccessibleAction::Click, None)],
+        );
+        assert!(app.lyrics_following);
+        app.apply(Action::SetLyricsFullscreen(true), &ctx);
+        assert!(app.lyrics_fullscreen.is_some() && app.surco_stage);
+        app.apply(Action::SetLyricsFullscreen(false), &ctx);
+        assert!(app.show_friends_panel && app.surco_stage);
+        app.apply(Action::ToggleSurcoLyrics, &ctx);
+        assert!(!app.surco_stage && app.show_friends_panel);
+        app.backend.shutdown();
+    }
+
+    /// Full screen gives back what was beside the page: the cover column does
+    /// not turn into the panel of plain lyrics, by the button nor by Escape.
+    #[test]
+    fn leaving_full_screen_brings_the_cover_back_and_not_the_lyrics_panel() {
+        let (ctx, mut app) = accessible_app("leaving-full-screen");
+        app.show_lyrics_panel = false;
+        app.show_queue_panel = false;
+        app.show_friends_panel = false;
+        app.settings.surco_cover_hidden = false;
+        accessible_frame(&ctx, &mut app, vec![]);
+        assert!(crate::ui::surco_cover_shown(&app, 1280.0));
+        for escape in [false, true] {
+            app.apply(Action::SetLyricsFullscreen(true), &ctx);
+            assert!(app.lyrics_fullscreen.is_some());
+            accessible_frame(&ctx, &mut app, vec![]);
+            if escape {
+                let key = |pressed| egui::Event::Key {
+                    key: egui::Key::Escape,
+                    physical_key: None,
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                };
+                accessible_frame(&ctx, &mut app, vec![key(true), key(false)]);
+            } else {
+                app.apply(Action::SetLyricsFullscreen(false), &ctx);
+            }
+            assert!(app.lyrics_fullscreen.is_none());
+            assert!(!app.show_lyrics_panel && !app.show_queue_panel);
+            accessible_frame(&ctx, &mut app, vec![]);
+            assert!(crate::ui::surco_cover_shown(&app, 1280.0));
+        }
+        app.backend.shutdown();
+    }
+
+    /// The page of the visuals: a picture for each design, and a click takes
+    /// it out or brings it back. The library beside it opens on the albums.
+    #[test]
+    fn designs_are_chosen_by_their_picture_and_the_library_opens_on_albums() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+
+        let (ctx, mut app) = accessible_app("choosing-designs");
+        ctx.data_mut(|data| {
+            data.remove::<crate::settings::LibraryShelf>(egui::Id::unique("sidebar-filter"));
+        });
+        app.apply(Action::ChooseSurcoVisuals, &ctx);
+        assert_eq!(app.page(), &Page::Settings);
+        accessible_frame(&ctx, &mut app, vec![]);
+        for left in [false, true] {
+            let tree = accessible_frame(&ctx, &mut app, vec![]);
+            let tile = accessible_node(&tree, "Plumes", Role::CheckBox);
+            accessible_frame(
+                &ctx,
+                &mut app,
+                vec![accessible_action(tile, AccessibleAction::Click, None)],
+            );
+            let off = &app.settings.surco_visuals_off;
+            assert_eq!(off.is_empty(), left, "{off:?}");
+        }
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let node = |name| {
+            let id = accessible_node(&tree, name, Role::Button);
+            &tree.nodes.iter().find(|(node, _)| *node == id).unwrap().1
+        };
+        let (albums, lists) = (node("Albums"), node("Playlists"));
+        assert!(albums.bounds().unwrap().x0 < lists.bounds().unwrap().x0);
+        assert_eq!(albums.toggled(), Some(egui::accesskit::Toggled::True));
+        app.backend.shutdown();
     }
 
     #[test]
@@ -3784,15 +4103,19 @@ mod tests {
         let (ctx, mut app) = accessible_app("library-grid-drop-highlight");
         app.settings.sidebar_grid = true;
         let tree = accessible_frame(&ctx, &mut app, vec![]);
+        // Home also exposes an accessible Liked Songs shortcut. Drag onto
+        // the library card at the left, regardless of node traversal order.
         let liked = tree
             .nodes
             .iter()
-            .find_map(|(_, node)| {
+            .filter_map(|(_, node)| {
                 (node.role() == Role::Button && node.label() == Some("Liked Songs"))
                     .then(|| node.bounds())
                     .flatten()
             })
+            .min_by(|a, b| a.x0.total_cmp(&b.x0))
             .expect("Liked Songs card");
+        assert!(liked.x0 < 320.0, "must point at the library");
         let pos = egui::pos2(liked.x0 as f32 + 24.0, liked.y0 as f32 + 24.0);
         egui::DragAndDrop::set_payload(
             &ctx,
@@ -3976,7 +4299,7 @@ mod tests {
             let button = accessible_node(
                 &tree,
                 if setup {
-                    "Register Spotifast"
+                    "Register Latify"
                 } else {
                     "Close banner"
                 },
@@ -4062,11 +4385,7 @@ mod tests {
             let tree = accessible_frame(&ctx, &mut app, vec![]);
             let button = accessible_node(
                 &tree,
-                if setup {
-                    "Register Spotifast"
-                } else {
-                    "Not now"
-                },
+                if setup { "Register Latify" } else { "Not now" },
                 Role::Button,
             );
             accessible_frame(
@@ -4420,7 +4739,7 @@ mod tests {
         app.dialog = Some(Dialog::PersonalAppIntro);
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
-        let setup = accessible_node(&tree, "Register Spotifast", Role::Button);
+        let setup = accessible_node(&tree, "Register Latify", Role::Button);
         accessible_frame(
             &ctx,
             &mut app,
@@ -4694,7 +5013,7 @@ mod tests {
             ("without a cover", "Compact track list"),
             ("Ctrl+0", "Interface zoom"),
             ("Rust", "About"),
-            ("installs them the next time", "Update automatically"),
+            ("contrast", "Latify background"),
         ] {
             let query = if cfg!(target_os = "macos") && query == "Ctrl+0" {
                 "Cmd+0"
@@ -4731,13 +5050,13 @@ mod tests {
 
         app.settings.web_client_id = None;
         app.web_app = None;
-        let text = settings_text(&ctx, &mut app, "Spotifast registered");
+        let text = settings_text(&ctx, &mut app, "Latify registered");
         assert!(!text.iter().any(|text| text == "Account"));
         assert!(text.iter().any(|text| text.starts_with("No settings for")));
         app.settings.web_client_id = Some("test-client".into());
         app.web_app = Some("test-client".into());
-        let text = settings_text(&ctx, &mut app, "Spotifast registered");
-        assert!(text.iter().any(|text| text == "Spotifast registered"));
+        let text = settings_text(&ctx, &mut app, "Latify registered");
+        assert!(text.iter().any(|text| text == "Latify registered"));
         app.backend.shutdown();
     }
 
@@ -4747,17 +5066,17 @@ mod tests {
         app.settings.web_client_id = None;
         app.web_app = None;
         let text = settings_text(&ctx, &mut app, "Account");
-        assert!(text.iter().any(|text| text == "Register Spotifast"));
+        assert!(text.iter().any(|text| text == "Register Latify"));
 
         app.settings.web_client_id = Some("test-client".into());
         let text = settings_text(&ctx, &mut app, "Account");
-        assert!(text.iter().any(|text| text == "Register Spotifast"));
+        assert!(text.iter().any(|text| text == "Register Latify"));
         assert!(text.iter().any(|text| text == "Authorize your Client ID"));
 
         app.web_app = Some("test-client".into());
         let text = settings_text(&ctx, &mut app, "Account");
-        assert!(text.iter().any(|text| text == "Spotifast registered"));
-        assert!(!text.iter().any(|text| text == "Register Spotifast"));
+        assert!(text.iter().any(|text| text == "Latify registered"));
+        assert!(!text.iter().any(|text| text == "Register Latify"));
         assert!(!text.iter().any(|text| text == "Setup guide"));
         app.backend.shutdown();
     }
@@ -5328,6 +5647,7 @@ mod tests {
     }
 
     /// Where a line of lyrics was drawn, in a frame of full screen lyrics.
+    #[cfg(feature = "milkdrop")]
     fn lyric_at(ctx: &egui::Context, app: &mut App, line: &str) -> egui::Pos2 {
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
@@ -5548,6 +5868,67 @@ mod tests {
         timed(&ctx, &mut app, 10.4, Vec::new());
         assert!(!app.immersive());
         app.backend.shutdown();
+    }
+
+    /// Full screen has two views, V goes from one to the other, and the one
+    /// with only the visuals shows its controls just after the pointer moves.
+    #[cfg(not(feature = "milkdrop"))]
+    #[test]
+    fn full_screen_offers_the_visuals_alone_and_brings_the_controls_back() {
+        let (ctx, mut app) = accessible_app("surco-visuals");
+        app.backend.set_offline(true);
+        populate(&mut app);
+        app.lyrics_fullscreen = Some(false);
+        app.lyrics = Loadable::Loaded(Some(sample_lyrics()));
+        fn words(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Text(_) => 1,
+                egui::Shape::Vec(shapes) => shapes.iter().map(words).sum(),
+                _ => 0,
+            }
+        }
+        let run = |app: &mut App, after: f64, events: Vec<egui::Event>| -> usize {
+            let input = egui::RawInput {
+                time: Some(ctx.input(|input| input.time) + after),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+            output.textures_delta.clear();
+            output.shapes.iter().map(|shape| words(&shape.shape)).sum()
+        };
+        let v = |pressed| egui::Event::Key {
+            key: egui::Key::V,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        run(&mut app, 0.1, vec![]);
+        let with_lyrics = run(&mut app, 0.1, vec![]);
+        assert!(with_lyrics > 10, "{with_lyrics}");
+        run(&mut app, 0.1, vec![v(true), v(false)]);
+        assert!(app.settings.surco_visuals_only);
+        run(&mut app, 3.0, vec![]);
+        assert_eq!(run(&mut app, 3.0, vec![]), 0, "nothing but the visuals");
+        let at = egui::Event::PointerMoved(egui::pos2(300.0, 300.0));
+        run(&mut app, 0.1, vec![at]);
+        let controls = run(
+            &mut app,
+            0.1,
+            vec![egui::Event::PointerMoved(egui::pos2(320.0, 310.0))],
+        );
+        assert!(controls > 0 && controls < with_lyrics, "{controls}");
+        run(&mut app, 3.0, vec![]);
+        assert_eq!(run(&mut app, 3.0, vec![]), 0, "they leave again");
+        run(&mut app, 0.1, vec![v(true), v(false)]);
+        assert!(!app.settings.surco_visuals_only);
+        assert!(run(&mut app, 0.1, vec![]) > 10);
+        assert!(app.lyrics_fullscreen.is_some());
     }
 
     /// A click on nothing in full screen lyrics is the backdrop's switch, and
@@ -8052,6 +8433,15 @@ mod tests {
         uri: &str,
         labels: &[&str],
     ) {
+        // Test menus deep in Home without clipping the lower shelves.
+        fn view_frame(
+            ctx: &egui::Context,
+            app: &mut App,
+            events: Vec<egui::Event>,
+            view: fn(&mut App, &mut egui::Ui),
+        ) -> Vec<(String, egui::Rect)> {
+            view_frame_sized(ctx, app, events, view, egui::vec2(1280.0, 4600.0))
+        }
         view_frame(ctx, app, vec![], view);
         let text = view_frame(ctx, app, vec![], view);
         let below = text
@@ -8286,7 +8676,8 @@ mod tests {
             app.settings.home = serde_json::from_str(&format!(
                 r#"{{"made_for_you":{{"visible":{made_for_you}}},"recommendations":{{"visible":{recommendations}}}}}"#
             )).unwrap();
-            let size = egui::vec2(1280.0, 3200.0);
+            // Include shelves below recent tracks and the new saved-album row.
+            let size = egui::vec2(1280.0, 4600.0);
             view_frame_sized(&ctx, &mut app, vec![], view, size);
             let text = view_frame_sized(&ctx, &mut app, vec![], view, size);
             for (label, expected) in [
@@ -8296,6 +8687,7 @@ mod tests {
                 ("Recommended for you", recommendations),
                 ("Liked Songs", true),
                 ("Recently played", true),
+                ("Albums in your library", true),
                 ("Your top artists", true),
                 ("Your top songs", true),
             ] {
@@ -8341,13 +8733,13 @@ mod tests {
     fn home_cards_open_item_menus() {
         for (section, title, uri, labels) in [
             (
-                crate::util::greeting(crate::i18n::Locale::English),
+                std::borrow::Cow::Borrowed("All"),
                 playlist(1).name,
                 playlist(1).uri,
                 vec!["Edit details", "Delete"],
             ),
             (
-                crate::util::greeting(crate::i18n::Locale::English),
+                std::borrow::Cow::Borrowed("All"),
                 playlist(0).name,
                 playlist(0).uri,
                 vec!["Remove from Your Library"],
@@ -8683,7 +9075,7 @@ mod tests {
                             "{:?} is cut off at {size:?} in {state:?}",
                             text.galley.job.text
                         );
-                        if text.galley.job.text == "Spotifast" {
+                        if text.galley.job.text == crate::i18n::NAME {
                             title = Some(rect);
                         }
                     }
@@ -9653,8 +10045,7 @@ mod tests {
             for title in [
                 "Keep music playing when the window closes",
                 "Start with your computer",
-                "Automatic update checks",
-                "Update automatically",
+                "Latify background",
             ] {
                 let text = settings_text(&ctx, &mut app, title);
                 assert!(
@@ -9662,6 +10053,14 @@ mod tests {
                     "{title}: {text:?}"
                 );
             }
+        }
+        for (title, shown) in [("Automatic update checks", 2), ("Update automatically", 1)] {
+            let text = settings_text(&ctx, &mut app, title);
+            assert_eq!(
+                text.iter().filter(|label| *label == title).count(),
+                shown,
+                "new versions are announced, never installed: {title}"
+            );
         }
         assert_eq!(app.settings.bitrate, 160);
         assert!(!app.settings.normalisation);
@@ -9844,16 +10243,16 @@ mod tests {
         // A matching name is not proof that a player belongs to this process.
         app.devices.push(Device {
             id: Some("someone-elses-soloist".into()),
-            name: "Spotifast Soloist (12345678)".into(),
+            name: "Latify (12345678)".into(),
             kind: "speaker".into(),
             ..Default::default()
         });
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
         accessible_node(&tree, "This computer", Role::Button);
-        accessible_node(&tree, "Spotifast Soloist (12345678)", Role::Button);
+        accessible_node(&tree, "Latify (12345678)", Role::Button);
         assert!(!tree.nodes.iter().any(|(_, n)| n.label().is_some_and(|s| {
-            s.starts_with("Playing on") || s == "Spotifast (this computer)" || s == "Audio output"
+            s.starts_with("Playing on") || s == "Latify (this computer)" || s == "Audio output"
         })));
         assert!(app.targets_own_soloist());
         assert!(
@@ -9874,16 +10273,12 @@ mod tests {
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
         assert!(!app.targets_own_soloist());
-        accessible_node(
-            &tree,
-            "Playing on Spotifast Soloist (12345678)",
-            Role::Button,
-        );
+        accessible_node(&tree, "Playing on Latify (12345678)", Role::Button);
 
         app.apply(Action::SetSoloist(false), &ctx);
         accessible_frame(&ctx, &mut app, vec![]);
         let tree = accessible_frame(&ctx, &mut app, vec![]);
-        accessible_node(&tree, "Spotifast (this computer)", Role::Button);
+        accessible_node(&tree, "Latify (this computer)", Role::Button);
         accessible_node(&tree, "Audio output", Role::Button);
         app.backend.shutdown();
     }
@@ -10084,7 +10479,7 @@ mod tests {
                     };
                     let title = bounds(title);
                     let instruction = bounds(instruction);
-                    let device = bounds("Spotifast Soloist (12345678)");
+                    let device = bounds("Latify (12345678)");
                     let status = bounds(waiting);
                     let fallback = bounds("Use the built-in player");
                     assert!(title.bottom() < instruction.top());
@@ -10371,11 +10766,11 @@ mod tests {
                     total: 10,
                 },
                 crate::soloist::Status::Pairing {
-                    name: "Spotifast Soloist (12345678)".into(),
+                    name: "Latify (12345678)".into(),
                     version: "1.3".into(),
                 },
                 crate::soloist::Status::Ready {
-                    name: "Spotifast Soloist (12345678)".into(),
+                    name: "Latify (12345678)".into(),
                     version: "1.3".into(),
                     expires: crate::soloist::install::now() + 86400,
                 },
@@ -10413,6 +10808,7 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        on_playlists(&ctx);
         // These frames never advance the clock or take pictures.
         app.reveal_theme_changes = false;
 
@@ -10532,6 +10928,7 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        on_playlists(&ctx);
         if let Loadable::Loaded(queue) = &mut app.queue {
             let seed = queue.queue.clone();
             queue.queue = seed.iter().cloned().cycle().take(200).collect();
@@ -10601,6 +10998,7 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        on_playlists(&ctx);
         app.library
             .playlists
             .get_mut()
@@ -12119,6 +12517,7 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        on_playlists(&ctx);
         app.settings.pinned_contexts =
             vec!["spotify:playlist:pl2".into(), "spotify:playlist:pl4".into()];
         for _ in 0..3 {
@@ -12198,6 +12597,7 @@ mod tests {
         );
         app.attach(&ctx);
         populate(&mut app);
+        on_playlists(&ctx);
         assert!(app.settings.pinned_contexts.is_empty());
         assert!(app.settings.sidebar_order.is_empty());
         for _ in 0..3 {
@@ -13598,6 +13998,45 @@ mod tests {
     /// click on it, a click beside it, or Esc closes it (#586). Liked Songs'
     /// drawn cover has nothing to enlarge.
     #[test]
+    fn an_artists_story_opens_turns_its_pictures_and_closes() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+        let (ctx, mut app) = accessible_app("artist-about");
+        super::apply_flags(&mut app, Some("artist:art0"), Some("artist-about"));
+        let key = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        accessible_frame(&ctx, &mut app, vec![]);
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        let open = accessible_node(&tree, "View photos", Role::Button);
+        accessible_frame(
+            &ctx,
+            &mut app,
+            vec![accessible_action(open, AccessibleAction::Click, None)],
+        );
+        let shown = |app: &App| match &app.dialog {
+            Some(Dialog::ArtistAbout { photo, name, .. }) => Some((*photo, name.clone())),
+            _ => None,
+        };
+        assert_eq!(shown(&app), Some((0, "Bonobo".into())));
+        accessible_frame(&ctx, &mut app, vec![]);
+        accessible_frame(&ctx, &mut app, key(egui::Key::ArrowLeft));
+        let last = app.artist_about["spotify:artist:art0"].photos.len() - 1;
+        assert_eq!(shown(&app).map(|(photo, _)| photo), Some(last));
+        accessible_frame(&ctx, &mut app, key(egui::Key::ArrowRight));
+        assert_eq!(shown(&app).map(|(photo, _)| photo), Some(0));
+        let tree = accessible_frame(&ctx, &mut app, vec![]);
+        accessible_node(&tree, "Close", Role::Button);
+        accessible_frame(&ctx, &mut app, key(egui::Key::Escape));
+        assert!(app.dialog.is_none());
+    }
+
+    #[test]
     fn clicking_a_header_cover_enlarges_it_until_any_click_or_escape() {
         use egui::accesskit::{Action as AccessibleAction, Role};
         let (ctx, mut app) = accessible_app("cover-art");
@@ -13730,7 +14169,7 @@ mod tests {
     }
 
     #[test]
-    fn side_panels_keep_their_full_height_beside_the_page_toolbar() {
+    fn side_panels_fill_the_height_between_global_toolbar_and_player() {
         for theme in ["dark", "light"] {
             let (ctx, mut app) = accessible_app(&format!("full-height-panels-{theme}"));
             app.open(Page::Playlist("pl1".into()));
@@ -13769,12 +14208,18 @@ mod tests {
                     let library = rect("sidebar");
                     let player = rect("player-bar");
                     assert_eq!(side.top(), library.top(), "{panel} at {width} in {theme}");
-                    assert_eq!(side.top(), 0.0, "{panel} must start at the window top");
+                    let toolbar = rect("surco-navbar");
+                    assert_eq!(toolbar.top(), 0.0);
+                    assert_eq!(
+                        side.top(),
+                        toolbar.bottom(),
+                        "{panel} must start below search"
+                    );
                     assert_eq!(side.bottom(), player.top());
                     let search = ctx
                         .read_response(egui::Id::unique("global-search"))
                         .unwrap();
-                    assert!(side.top() < search.rect.top());
+                    assert!(side.top() >= search.rect.bottom());
                 }
             }
             app.backend.shutdown();

@@ -139,16 +139,12 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         .frame(
             Frame::new()
                 .fill(palette.panel)
+                .corner_radius(8)
+                .outer_margin(Margin::symmetric(8, 0))
                 .inner_margin(Margin::symmetric(12, 12)),
         );
     let response = panel.show(ui, |ui| {
-        let window_controls = super::window_controls_reservation(
-            ui.ctx(),
-            app.show_queue_panel,
-            app.show_lyrics_panel,
-            ui.available_width(),
-        );
-        ui.add_space(window_controls.lyrics_top);
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
             ui.add_space(4.0);
             theme::text(
@@ -415,12 +411,22 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
     app.lyrics_line_shown = Some(active);
 }
 
-pub fn fullscreen(app: &mut App, ui: &mut egui::Ui) {
+/// `visuals` says that they are already painted behind it.
+pub fn fullscreen(app: &mut App, ui: &mut egui::Ui, visuals: bool) {
+    let fill = if visuals {
+        Color32::TRANSPARENT
+    } else {
+        theme::Palette::dark().window
+    };
     egui::CentralPanel::default()
-        .frame(Frame::new().fill(theme::Palette::dark().window))
+        .frame(Frame::new().fill(fill))
         .show(ui, |ui| {
             let rect = ui.max_rect();
-            background(app, ui, rect);
+            if visuals {
+                theme::apply_local(ui, &theme::Palette::dark());
+            } else {
+                background(app, ui, rect);
+            }
             // The empty space is the backdrop's switch, as the player bar's
             // is its visualizer's. Everything drawn after this takes its own
             // clicks, and a drag is no click.
@@ -674,12 +680,15 @@ fn preferred_backdrop_art(small: Option<String>, large: Option<String>) -> Optio
 
 /// How bright the brightest of the picture may stay behind the words, so a
 /// white preset reads like the dimmed art does.
+#[cfg(any(test, feature = "milkdrop"))]
 const BACKDROP_GLOW: f32 = 0.2;
 /// The dimming's limits: even a dark preset's sparks stay this far under the
 /// white of the words, and a bright one is never lost altogether.
+#[cfg(any(test, feature = "milkdrop"))]
 const BACKDROP_DIM: std::ops::RangeInclusive<f32> = 0.2..=0.32;
 
 /// How much of the picture's brightness to keep, for one this bright.
+#[cfg(any(test, feature = "milkdrop"))]
 fn backdrop_dim(glow: f32) -> f32 {
     (BACKDROP_GLOW / glow.max(0.01)).clamp(*BACKDROP_DIM.start(), *BACKDROP_DIM.end())
 }
@@ -881,18 +890,7 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
             palette.text,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if theme::icon_button(
-                ui,
-                Icon::Shrink,
-                18.0,
-                palette.text,
-                palette.text,
-                &gettext(app.locale, "Leave full screen (Esc)"),
-            )
-            .clicked()
-            {
-                app.actions.push(Action::SetLyricsFullscreen(false));
-            }
+            super::voyage::buttons(app, ui);
             let loaded = matches!(&app.lyrics, Loadable::Loaded(Some(_)));
             if loaded
                 && !app.lyrics_following

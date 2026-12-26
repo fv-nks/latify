@@ -147,7 +147,7 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             if !queue_key_is_the_lists {
                 key(Modifiers::NONE, Key::Q, Action::ToggleQueuePanel);
             }
-            key(Modifiers::NONE, Key::L, Action::ToggleLyricsPanel);
+            key(Modifiers::NONE, Key::L, Action::ToggleSurcoLyrics);
             key(Modifiers::NONE, Key::Slash, Action::FocusSearch);
             key(
                 Modifiers::NONE,
@@ -158,6 +158,11 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
                     Action::SetLyricsFullscreen(app.lyrics_fullscreen.is_none())
                 },
             );
+            #[cfg(not(feature = "milkdrop"))]
+            if app.lyrics_fullscreen.is_some() {
+                key(Modifiers::NONE, Key::V, Action::ToggleSurcoVisuals);
+                key(Modifiers::NONE, Key::N, Action::NextSurcoVisual);
+            }
             #[cfg(feature = "milkdrop")]
             if app.lyrics_fullscreen.is_some() {
                 key(Modifiers::NONE, Key::V, Action::ToggleLyricsMilkdrop);
@@ -218,6 +223,8 @@ pub fn handle(app: &mut App, ctx: &egui::Context) {
             app.show_devices = false;
         } else if app.lyrics_fullscreen.is_some() {
             app.actions.push(Action::SetLyricsFullscreen(false));
+        } else if app.surco_stage && !ctx.text_edit_focused() {
+            app.actions.push(Action::ToggleSurcoLyrics);
         }
     }
 }
@@ -595,7 +602,7 @@ mod tests {
             (Key::S, Modifiers::NONE, Action::ToggleShuffle),
             (Key::R, Modifiers::NONE, Action::CycleRepeat),
             (Key::Q, Modifiers::NONE, Action::ToggleQueuePanel),
-            (Key::L, Modifiers::NONE, Action::ToggleLyricsPanel),
+            (Key::L, Modifiers::NONE, Action::ToggleSurcoLyrics),
             (Key::Slash, Modifiers::NONE, Action::FocusSearch),
             (Key::F, Modifiers::NONE, Action::SetLyricsFullscreen(true)),
             (

@@ -747,7 +747,7 @@ pub enum AutostartRequest {
 /// Spotifast's registration to start at login. The hidden start passes
 /// `--start-hidden`, which the command line takes.
 pub fn autostart() -> fastframe_autostart::Autostart {
-    fastframe_autostart::Autostart::new("spotifast", "Spotifast")
+    fastframe_autostart::Autostart::new("latify", crate::i18n::NAME)
 }
 
 pub enum Command {
@@ -757,6 +757,11 @@ pub enum Command {
         prefs: crate::soloist::quality::Prefs,
     },
     SoloistDevice(Option<crate::api::models::Device>),
+    /// Have Spotify hold new Soloist preferences before it restarts with them.
+    KeepSoloistPrefs {
+        device: String,
+        prefs: crate::soloist::quality::Prefs,
+    },
     SoloistUpdate {
         generation: u64,
         update: crate::soloist::Update,
@@ -1304,7 +1309,7 @@ impl Backend {
         let (command_tx, command_rx) = mpsc::unbounded_channel();
         let (event_tx, event_rx) = std::sync::mpsc::channel();
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
+            .worker_threads(4)
             .thread_name("spotifast-runtime")
             .enable_all()
             .build()
@@ -1933,6 +1938,12 @@ struct Worker {
     soloist_output_volume: crate::soloist::OutputVolume,
     soloist: Option<crate::soloist::Handle>,
     soloist_generation: u64,
+    soloist_prefs: crate::soloist::quality::Prefs,
+    /// What Spotify was last told to hold for a device, and what still waits
+    /// for a playback session to tell it with.
+    soloist_kept: Option<(String, crate::soloist::quality::Prefs)>,
+    soloist_unkept: Option<(String, crate::soloist::quality::Prefs)>,
+    soloist_keeping: Option<tokio::task::AbortHandle>,
     /// The Soloist key entered this session, kept for later starts in case
     /// the credential store could not save it (#1473). Signing out drops it.
     soloist_session_key: Option<String>,
@@ -2074,6 +2085,10 @@ impl Worker {
             soloist_output_volume: crate::soloist::OutputVolume::default(),
             soloist: None,
             soloist_generation: 0,
+            soloist_prefs: crate::soloist::quality::Prefs::default(),
+            soloist_kept: None,
+            soloist_unkept: None,
+            soloist_keeping: None,
             soloist_session_key: None,
             #[cfg(not(test))]
             credentials: CredentialStore::new(dirs.clone()),
@@ -2320,6 +2335,7 @@ impl Worker {
                     {
                         continue;
                     }
+                    self.soloist_prefs = prefs;
                     self.stop_soloist().await;
                     if !enabled {
                         self.emit(Event::Soloist(crate::soloist::Update::Status(
@@ -2358,9 +2374,16 @@ impl Worker {
                     }
                 }
                 Command::SoloistDevice(device) => {
+                    let id = device.as_ref().and_then(|device| device.id.clone());
                     if let Some(soloist) = &self.soloist {
                         soloist.client.bind(device);
                     }
+                    if let Some(id) = id {
+                        self.keep_soloist_prefs(id, self.soloist_prefs, false);
+                    }
+                }
+                Command::KeepSoloistPrefs { device, prefs } => {
+                    self.keep_soloist_prefs(device, prefs, true);
                 }
                 Command::SoloistUpdate { generation, update } => {
                     if generation == self.soloist_generation {
@@ -3106,10 +3129,84 @@ impl Worker {
         }
     }
 
+    /// Soloist obeys the quality Spotify's servers hold for its device over
+    /// the one in its prefs file, so they are told too. `asked` is a change
+    /// just made in Settings, which waits for the answer to restart Soloist.
+    fn keep_soloist_prefs(
+        &mut self,
+        device: String,
+        prefs: crate::soloist::quality::Prefs,
+        asked: bool,
+    ) {
+        const ATTEMPTS: u32 = 3;
+        let wanted = (device, prefs);
+        if !asked && self.soloist_kept.as_ref() == Some(&wanted) {
+            return;
+        }
+        // An older choice must not land after this one.
+        if let Some(keeping) = self.soloist_keeping.take() {
+            keeping.abort();
+        }
+        let engine = self
+            .engine
+            .clone()
+            .filter(|_| self.signed_in)
+            .filter(|engine| {
+                same_account(&engine.session().username(), self.api.account().as_ref())
+            });
+        let Some(engine) = engine else {
+            self.soloist_unkept = Some(wanted);
+            if asked {
+                self.emit(Event::Soloist(crate::soloist::Update::PrefsKept(false)));
+            }
+            return;
+        };
+        self.soloist_unkept = None;
+        self.soloist_kept = Some(wanted.clone());
+        let http = crate::http::build_collection_client(&self.engine_config.proxy);
+        let events = self.events.clone();
+        let waker = self.waker.clone();
+        let answer = move |kept| {
+            let _ = events.send(Event::Soloist(crate::soloist::Update::PrefsKept(kept)));
+            waker.wake();
+        };
+        let keeping = tokio::spawn(async move {
+            let http = match http {
+                Ok(http) => http,
+                Err(error) => {
+                    log::warn!("Couldn't store Soloist's quality with Spotify: {error}");
+                    return answer(false);
+                }
+            };
+            let (device, prefs) = wanted;
+            for attempt in 1..=ATTEMPTS {
+                let keep = crate::soloist::kept::keep(engine.session(), &http, &device, &prefs);
+                let error = match tokio::time::timeout(SOLOIST_KEEP_TIMEOUT, keep).await {
+                    Ok(Ok(kept)) => {
+                        log::info!("Spotify holds {} for this Soloist", kept.name());
+                        return answer(true);
+                    }
+                    Ok(Err(error)) => format!("{error:#}"),
+                    Err(_) => "no answer in time".to_owned(),
+                };
+                log::warn!("Couldn't store Soloist's quality with Spotify: {error}");
+                // Whoever waits for this restarts Soloist now either way.
+                if attempt == 1 {
+                    answer(false);
+                }
+                if attempt < ATTEMPTS {
+                    tokio::time::sleep(Duration::from_secs(5 * u64::from(attempt))).await;
+                }
+            }
+        });
+        self.soloist_keeping = Some(keeping.abort_handle());
+    }
+
     // ---- Web API sign-in --------------------------------------------------
 
     fn restore_session(&mut self) {
         self.restoring_proxy = true;
+        tokio::spawn(crate::soloist::warm(self.dirs.clone()));
         let lease = self.credentials.lease(CredentialSlot::Proxy);
         let commands = self.commands.clone();
         tokio::spawn(async move {
@@ -3253,7 +3350,7 @@ impl Worker {
         let commands = self.commands.clone();
         let attempt = self.authorization_attempt;
         tokio::spawn(async move {
-            let mut wait = Duration::from_secs(2);
+            let mut wait = Duration::from_secs(1);
             let error = loop {
                 if !lease.current() {
                     let _ = commands.send(Command::SignInEnded { source, attempt });
@@ -3274,7 +3371,10 @@ impl Worker {
                     Err(error) if error.status().is_some_and(|status| status < 500) => break error,
                     Err(error) => {
                         log::warn!("Spotify sign-in verification will retry: {error}");
-                        tokio::time::sleep(wait).await;
+                        // Right after the computer starts there may be no
+                        // network yet: it is there from one second to the next.
+                        let most = if error.is_network() { 3 } else { 60 };
+                        tokio::time::sleep(wait.min(Duration::from_secs(most))).await;
                         wait = (wait * 2).min(Duration::from_secs(60));
                         if !matches!(gateway.state(source), SessionState::Authorizing) {
                             let _ = commands.send(Command::SignInEnded { source, attempt });
@@ -3655,6 +3755,11 @@ impl Worker {
         self.pending_authorization = None;
         self.api.clear_all();
         self.soloist_session_key = None;
+        self.soloist_kept = None;
+        self.soloist_unkept = None;
+        if let Some(keeping) = self.soloist_keeping.take() {
+            keeping.abort();
+        }
         for slot in CredentialSlot::SPOTIFY
             .into_iter()
             .chain([CredentialSlot::Soloist])
@@ -4290,6 +4395,9 @@ impl Worker {
                     self.schedule_resume_check(1_500);
                 }
                 self.engine = Some(engine);
+                if let Some((device, prefs)) = self.soloist_unkept.take() {
+                    self.keep_soloist_prefs(device, prefs, false);
+                }
                 self.start_rootlist();
                 self.reconnects.clear();
                 self.emit(Event::Playback(LocalPlayback::Ready { device_id }));
@@ -4457,7 +4565,7 @@ impl Worker {
                 if !lease.current() {
                     return Err("Sign-in changed before receiver activation.".into());
                 }
-                crate::zeroconf::add_user(&http, &receiver, &info, &credentials, "Spotifast")
+                crate::zeroconf::add_user(&http, &receiver, &info, &credentials, crate::i18n::NAME)
                     .map_err(|error| error.to_string())
             })();
             let _ = events.send(Event::ReceiverActivated { name, result });
@@ -5204,6 +5312,7 @@ impl Worker {
             let (response, expired) = tokio::select! {
                 _ = session.changed() => return,
                 result = async {
+                    let starting = soloist.clone().filter(|soloist| soloist.starts(&request));
                     if let Some(soloist) = soloist && let Some(response) = soloist.dispatch(&request).await {
                         // Soloist describes only the first songs of its
                         // queue; the session looks up the rest, if it is
@@ -5223,7 +5332,11 @@ impl Worker {
                         };
                         return (response, Vec::new());
                     }
-                    handle(&api, &made_for_you, &new_releases, &connect, engine.as_deref(), &background_session, request).await
+                    let ask = |request| handle(&api, &made_for_you, &new_releases, &connect, engine.as_deref(), &background_session, request);
+                    match starting {
+                        Some(soloist) => start_on_soloist(&api, &connect, engine.as_deref(), &soloist, request, ask).await,
+                        None => ask(request).await,
+                    }
                 } => result,
             };
             // Apply completion on the command loop. A late response cannot
@@ -5666,6 +5779,135 @@ where
             (result, false, expired)
         }
     }
+}
+
+/// How long Spotify's Web API may keep a play waiting before the playback
+/// session's own connection carries it instead.
+const PLAY_PATIENCE: Duration = Duration::from_millis(2_500);
+
+/// Starts something on this computer's Soloist that only Spotify's servers
+/// can hand it: a chosen row of a list, or the song it held before a restart.
+/// The Web API goes first. When it is slow or has asked for a pause, the
+/// same command goes over the playback session, unless the music has begun.
+async fn start_on_soloist<Answer>(
+    api: &ApiGateway,
+    connect: &crate::sonos::Controller,
+    engine: Option<&Engine>,
+    soloist: &crate::soloist::Client,
+    request: ApiRequest,
+    ask: impl Fn(ApiRequest) -> Answer,
+) -> (ApiResponse, Vec<ApiSource>)
+where
+    Answer: Future<Output = (ApiResponse, Vec<ApiSource>)>,
+{
+    let asked = Instant::now();
+    let done = |result, route: &str| {
+        let took = asked.elapsed().as_millis();
+        log::info!("Play answered over {route} in {took} ms");
+        ApiResponse::Remote {
+            action: RemoteAction::Play,
+            result,
+        }
+    };
+    let waking = command_device(&request)
+        .flatten()
+        .filter(|_| soloist.wakes(&request))
+        .map(str::to_owned);
+    let web = async {
+        let sent = match &waking {
+            Some(device) => ApiRequest::Transfer {
+                device_id: device.clone(),
+                play: true,
+            },
+            None => request.clone(),
+        };
+        match ask(sent).await {
+            (
+                ApiResponse::Transferred { result, .. } | ApiResponse::Remote { result, .. },
+                expired,
+            ) => (result, expired),
+            (_, expired) => (Err(ApiError::NotSignedIn), expired),
+        }
+    };
+    tokio::pin!(web);
+    let pausing = match tokio::time::timeout(
+        Duration::from_millis(50),
+        api.client_for(Operation::Playback),
+    )
+    .await
+    {
+        Ok(Ok(client)) => client.cooling_down().await,
+        _ => false,
+    };
+    let patience = if pausing {
+        Duration::ZERO
+    } else {
+        PLAY_PATIENCE
+    };
+    if let Ok((result, expired)) = tokio::time::timeout(patience, &mut web).await {
+        return (done(result, "the Web API"), expired);
+    }
+    if soloist.began(&request, asked.elapsed()).await {
+        return (done(Ok(()), "Soloist itself"), Vec::new());
+    }
+    if let Some(engine) =
+        engine.filter(|engine| same_account(&engine.session().username(), api.account().as_ref()))
+        && let Some(sent) = play_over_session(engine, connect, &request, waking.as_deref())
+    {
+        match tokio::time::timeout(PLAY_PATIENCE * 2, sent).await {
+            Ok(Ok(())) => return (done(Ok(()), "the session"), Vec::new()),
+            Ok(Err(error)) => log::warn!("The session could not start a play: {error}"),
+            Err(_) => log::warn!("The session took too long to start a play"),
+        }
+    }
+    let (result, expired) = web.await;
+    (done(result, "the Web API, late"), expired)
+}
+
+/// The same play over the playback session, for what it can carry: a list
+/// without a context of its own has to go through the Web API.
+fn play_over_session<'a>(
+    engine: &'a Engine,
+    connect: &'a crate::sonos::Controller,
+    request: &'a ApiRequest,
+    waking: Option<&'a str>,
+) -> Option<impl Future<Output = ApiResult<()>> + 'a> {
+    let (to, play, shuffle) = match (waking, request) {
+        (Some(_), _) => (waking?, None, false),
+        (
+            None,
+            ApiRequest::Remote {
+                device_id,
+                play: Some(play),
+                ..
+            },
+        ) => (device_id.as_deref()?, Some(play), false),
+        (None, ApiRequest::ShufflePlay { device_id, play }) => {
+            (device_id.as_deref()?, Some(play), true)
+        }
+        _ => return None,
+    };
+    if play.is_some_and(|play| {
+        !matches!(
+            play.context_uri.as_deref().and_then(crate::util::uri_kind),
+            Some("album" | "playlist" | "artist" | "show")
+        )
+    }) {
+        return None;
+    }
+    let body = |action, play, flag| crate::sonos::command_body(action, play, 0, flag, "");
+    let start = body(RemoteAction::Play, play, false)?;
+    let shuffled = body(RemoteAction::Shuffle, None, true)?;
+    let session = engine.session();
+    Some(async move {
+        if play.is_none() {
+            return connect.transfer(session, to).await;
+        }
+        if shuffle {
+            crate::sonos::command(session, to, &shuffled).await?;
+        }
+        crate::sonos::command(session, to, &start).await
+    })
 }
 
 /// Tries the session Home route before the shared fallback and routes other API work.
@@ -6462,6 +6704,10 @@ fn same_account(username: &str, account: Option<&AccountId>) -> bool {
 /// what the Web API's own requests get. A stalled line otherwise waits on
 /// the operating system, which is far longer than a page should spin.
 const SESSION_READ_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long Spotify may take to store Soloist's quality before a try counts
+/// as failed.
+const SOLOIST_KEEP_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// Whether the playlist library is read from the playback session's
 /// rootlist: when the shared app, which lists it with every field, cannot
@@ -9864,6 +10110,64 @@ fn playback_account_matches(credentials: &Credentials, account: Option<AccountId
 mod session_tests {
     use super::*;
     use crate::session_reads::Failure;
+
+    /// Spotify's servers may answer late, or not at all. A play that already
+    /// sounds is done, and a song Soloist lost is handed over, not resumed.
+    #[tokio::test]
+    async fn a_play_does_not_wait_for_a_silent_web_api() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+        let api = ApiGateway::new(
+            crate::http::plain_client(),
+            Arc::new(NetActivity::default()),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let soloist = crate::soloist::Client::default();
+        soloist.listening(Some(listener.local_addr().unwrap().port()));
+        soloist.bind(Some(Device {
+            id: Some("soloist".into()),
+            ..Device::default()
+        }));
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            let state = serde_json::json!({"type":"playback_state", "is_active":true,
+                "status":"playing", "position":{"position_ms":500}});
+            socket
+                .send(Message::Text(state.to_string().into()))
+                .await
+                .unwrap();
+        });
+        let request = ApiRequest::Remote {
+            action: RemoteAction::Play,
+            device_id: Some("soloist".into()),
+            play: None,
+            position_ms: 0,
+            percent: 0,
+            flag: false,
+            repeat: String::new(),
+        };
+        let asked = std::sync::Mutex::new(Vec::new());
+        let connect = crate::sonos::Controller::default();
+        let play = start_on_soloist(&api, &connect, None, &soloist, request, |request| {
+            asked.lock().unwrap().push(format!("{request:?}"));
+            std::future::pending()
+        });
+        let (answer, _) = tokio::time::timeout(PLAY_PATIENCE * 2, play)
+            .await
+            .expect("the music plays: nothing is waited for");
+        assert!(matches!(
+            answer,
+            ApiResponse::Remote {
+                action: RemoteAction::Play,
+                result: Ok(())
+            }
+        ));
+        let asked = asked.into_inner().unwrap();
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].starts_with("Transfer") && asked[0].contains("play: true"));
+    }
 
     /// Queued Shared and session work must not delay a Personal background read.
     #[tokio::test]

@@ -261,6 +261,24 @@ impl SlowAppBanner {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// Cover panel preference. Utility panels can temporarily take its place.
+    pub surco_cover_hidden: bool,
+    /// Full screen shows only the visuals, without the cover or the lyrics.
+    pub surco_visuals_only: bool,
+    /// The designs left out of the visuals, by name.
+    pub surco_visuals_off: Vec<String>,
+    /// About how many seconds each design stays, or 0 for the whole song.
+    pub surco_visual_seconds: u16,
+    /// Let the music choose the moment of the change.
+    pub surco_visual_beat: bool,
+    /// How one becomes the next: 0 quick, 1 usual, 2 slow.
+    pub surco_visual_pace: u8,
+    /// Answer the music softly.
+    pub surco_visual_calm: bool,
+    /// Background for the dark palette. Stored as sRGB, independent of accent.
+    pub surco_wheel: u8,
+    pub surco_accent: Option<[u8; 3]>,
+    pub surco_background: Option<[u8; 3]>,
     /// Run the optional, separately downloaded Spotify Soloist player.
     pub soloist_enabled: bool,
     /// Soloist's audio quality: `None` leaves Spotify's default, or 2 to 5
@@ -503,10 +521,20 @@ impl Default for Settings {
     /// settings files, including an inactive playlist ownership filter.
     fn default() -> Self {
         Self {
+            surco_cover_hidden: false,
+            surco_visuals_only: false,
+            surco_visuals_off: Vec::new(),
+            surco_visual_seconds: 15,
+            surco_visual_beat: true,
+            surco_visual_pace: 1,
+            surco_visual_calm: false,
+            surco_background: None,
+            surco_wheel: 1,
+            surco_accent: None,
             soloist_enabled: false,
             soloist_quality: None,
             soloist_normalize: true,
-            device_name: "Spotifast".to_string(),
+            device_name: crate::i18n::NAME.to_string(),
             bitrate: 320,
             normalisation: false,
             autoplay: true,

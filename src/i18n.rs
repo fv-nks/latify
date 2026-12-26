@@ -2,7 +2,47 @@
 //! for every message a catalog has not translated yet. The interface follows
 //! the operating system's language unless Settings names another one.
 
-pub use fastframe_i18n::{gettext, ngettext, pgettext};
+use std::borrow::Cow;
+
+/// What this edition calls itself. The catalogs, and everything Spotify or an
+/// earlier run already knows it by, keep the name of the project it comes from.
+pub const NAME: &str = "Latify";
+
+/// `text` with this edition's name in place of the original's.
+fn renamed(text: Cow<'static, str>) -> Cow<'static, str> {
+    if text.contains("Spotifast") {
+        Cow::Owned(text.replace("Spotifast", NAME))
+    } else {
+        text
+    }
+}
+
+/// A phrase this edition added, which the catalogs do not have: in Spanish, or
+/// in English for every other language.
+pub fn say(locale: Locale, english: &'static str, spanish: &'static str) -> &'static str {
+    if locale == Locale::Spanish {
+        spanish
+    } else {
+        english
+    }
+}
+
+pub fn gettext(locale: Locale, source: &'static str) -> Cow<'static, str> {
+    renamed(fastframe_i18n::gettext(locale, source))
+}
+
+pub fn pgettext(locale: Locale, context: &'static str, source: &'static str) -> Cow<'static, str> {
+    renamed(fastframe_i18n::pgettext(locale, context, source))
+}
+
+pub fn ngettext(
+    locale: Locale,
+    singular: &'static str,
+    plural: &'static str,
+    count: u32,
+) -> Cow<'static, str> {
+    renamed(fastframe_i18n::ngettext(locale, singular, plural, count))
+}
 
 include!(concat!(env!("OUT_DIR"), "/catalogs.rs"));
 
@@ -263,6 +303,26 @@ pub const LOCALES: &[Locale] = &[
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_phrases_of_this_edition_come_in_spanish_or_english() {
+        for (locale, expected) in [
+            (Locale::Spanish, "Tinta"),
+            (Locale::English, "Ink"),
+            (Locale::Japanese, "Ink"),
+        ] {
+            assert_eq!(say(locale, "Ink", "Tinta"), expected);
+        }
+    }
+
+    #[test]
+    fn every_message_uses_this_editions_name() {
+        for locale in [Locale::English, Locale::Spanish, Locale::Japanese] {
+            let text = gettext(locale, "Spotifast is up to date");
+            assert!(text.contains(NAME) && !text.contains("Spotifast"), "{text}");
+        }
+        assert_eq!(gettext(Locale::English, "Back"), "Back");
+    }
 
     #[test]
     fn missing_messages_use_the_english_source() {

@@ -2,6 +2,10 @@ use std::path::Path;
 
 pub const LEVELS: [u8; 4] = [2, 3, 4, 5];
 
+/// Set once Soloist has moved the quality into its playback settings, after
+/// which it no longer reads the keys below. Without it, it moves them again.
+const MOVED: &str = "audio.non_metered_quality_migrated_to_playback_settings";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Prefs {
     pub quality: Option<u8>,
@@ -18,12 +22,18 @@ impl Default for Prefs {
 }
 
 impl Prefs {
-    fn entries(&self) -> [(&'static str, Option<String>); 3] {
+    fn entries(&self) -> [(&'static str, Option<String>); 4] {
         let quality = self
             .quality
             .filter(|level| LEVELS.contains(level))
             .map(|level| level.to_string());
         [
+            // A quality someone chose is kept on a slow moment too; left to
+            // Spotify, it may still step down by itself.
+            (
+                "audio.allow_downgrade",
+                quality.as_ref().map(|_| false.to_string()),
+            ),
             ("audio.play_bitrate_enumeration", quality.clone()),
             ("audio.play_bitrate_non_metered_enumeration", quality),
             ("audio.normalize_v2", Some(self.normalize.to_string())),
@@ -63,11 +73,17 @@ pub fn apply(data: &Path, prefs: &Prefs) {
 
 fn with_prefs(text: &str, prefs: &Prefs) -> String {
     let entries = prefs.entries();
+    let names = |line: &str, key: &str| {
+        line.strip_prefix(key)
+            .is_some_and(|rest| rest.starts_with('='))
+    };
+    let changed = entries.iter().any(|(key, value)| {
+        let held = text.lines().find(|line| names(line, key));
+        key.starts_with("audio.play_bitrate")
+            && held.and_then(|line| line.split_once('=')).map(|(_, v)| v) != value.as_deref()
+    });
     let owned = |line: &str| {
-        entries.iter().any(|(key, _)| {
-            line.strip_prefix(key)
-                .is_some_and(|rest| rest.starts_with('='))
-        })
+        entries.iter().any(|(key, _)| names(line, key)) || (changed && names(line, MOVED))
     };
     let mut kept: String = text
         .lines()
@@ -98,6 +114,13 @@ pub struct Stream {
 impl Stream {
     pub fn lossless(&self) -> bool {
         matches!(self.codec.as_str(), "flac" | "alac")
+    }
+
+    /// Whether this arrived below the best that a high choice should bring. A
+    /// song keeps the file it was opened with, so one from before a change
+    /// reads so too.
+    pub fn short_of(&self, asked: Option<u8>) -> bool {
+        matches!(asked, Some(4 | 5)) && !self.lossless() && (1..256_000).contains(&self.bitrate)
     }
 
     pub fn codec_name(&self) -> String {
@@ -269,5 +292,48 @@ mod tests {
         let default = with_prefs(&written, &Prefs::default());
         assert!(!default.contains("play_bitrate"));
         assert!(default.contains("audio.normalize_v2=true\n"));
+        // Only a chosen quality is held through a slow moment.
+        assert!(written.contains("audio.allow_downgrade=false\n"));
+        assert!(!default.contains("allow_downgrade"));
+    }
+
+    #[test]
+    fn a_new_quality_is_moved_into_soloists_own_settings_again() {
+        let prefs = |quality| Prefs {
+            quality,
+            normalize: true,
+        };
+        let moved = format!("{}{MOVED}=true\n", with_prefs("", &prefs(Some(4))));
+        assert_eq!(
+            with_prefs(&moved, &prefs(Some(4))).matches(MOVED).count(),
+            1
+        );
+        assert!(!with_prefs(&moved, &prefs(Some(5))).contains(MOVED));
+        assert!(!with_prefs(&moved, &prefs(None)).contains(MOVED));
+    }
+
+    #[test]
+    fn a_stream_below_the_quality_asked_for_says_so() {
+        let stream = |codec: &str, bitrate| Stream {
+            codec: codec.into(),
+            bitrate,
+            ..Stream::default()
+        };
+        let cases = [
+            (stream("vorbis", 160_000), Some(5), true),
+            // Not every country or song has lossless: this is its best.
+            (stream("vorbis", 320_000), Some(5), false),
+            (stream("flac", 1_400_000), Some(5), false),
+            (stream("vorbis", 160_000), Some(4), true),
+            (stream("vorbis", 320_000), Some(4), false),
+            (stream("aac", 256_000), Some(4), false),
+            (stream("flac", 0), Some(4), false),
+            (stream("vorbis", 0), Some(4), false),
+            (stream("vorbis", 160_000), Some(3), false),
+            (stream("vorbis", 160_000), None, false),
+        ];
+        for (stream, asked, short) in cases {
+            assert_eq!(stream.short_of(asked), short, "{stream:?} {asked:?}");
+        }
     }
 }

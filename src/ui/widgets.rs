@@ -16,9 +16,11 @@ use fastframe_ui::{MenuItem, MenuUi};
 
 use super::line::{Flow, Line};
 
-pub const CARD_WIDTH: f32 = 172.0;
+pub const CARD_WIDTH: f32 = 196.0;
 /// The cover inside a card, within its 12 point padding.
-pub const CARD_ART: f32 = CARD_WIDTH - 24.0;
+pub const CARD_ART: f32 = CARD_WIDTH - 2.0 * CARD_PAD;
+/// The room between a card's edge and its cover.
+const CARD_PAD: f32 = 12.0;
 pub const CARD_GAP: f32 = 14.0;
 pub const PAGE_PADDING: f32 = 24.0;
 
@@ -83,7 +85,7 @@ pub(super) fn paint_cover_with_thumbnail(
         return;
     }
     let corner = CornerRadius::same(radius.min(127.0) as u8);
-    let at = |url| CoverAt { url, rect, corner };
+    let at = |url| CoverAt::new(url, rect, corner);
     // A copy at this size, or while it is made, the nearest copy of the
     // same artwork already on the GPU.
     let loaded = sources.requested.is_some_and(|url| {
@@ -97,6 +99,7 @@ pub(super) fn paint_cover_with_thumbnail(
                 egui::load::SizedTexture::from_handle(texture),
                 rect,
                 corner,
+                0.5,
                 sources.align_thumbnail,
             );
             true
@@ -127,6 +130,78 @@ struct CoverAt<'a> {
     url: &'a str,
     rect: Rect,
     corner: CornerRadius,
+    /// What stays in view of a picture taller than its place, from its top
+    /// (0) to its bottom (1).
+    focus: f32,
+    /// The longer side of the whole picture, in points.
+    reach: f32,
+}
+
+impl<'a> CoverAt<'a> {
+    fn new(url: &'a str, rect: Rect, corner: CornerRadius) -> Self {
+        Self {
+            url,
+            rect,
+            corner,
+            focus: 0.5,
+            reach: rect.width().max(rect.height()),
+        }
+    }
+}
+
+/// The longer side of a picture of `size` that covers `place`.
+fn covering(size: Option<(u32, u32)>, place: Vec2) -> f32 {
+    let Some((width, height)) = size.filter(|(width, height)| *width > 0 && *height > 0) else {
+        return place.x.max(place.y);
+    };
+    let aspect = width as f32 / height as f32;
+    let width = place.x.max(place.y * aspect);
+    width.max(width / aspect)
+}
+
+/// The sides of a photograph: the ones it came with, or else those of a copy
+/// already painted. Spotify leaves them out of many artists' pictures, and
+/// not all of those are square.
+pub(super) fn photo_size(
+    sizes: &[crate::api::models::Image],
+    art: &crate::images::ArtLoader,
+) -> Option<(u32, u32)> {
+    sizes
+        .iter()
+        .find_map(|image| Some((image.width?, image.height?)))
+        .or_else(|| sizes.iter().find_map(|image| art.painted_size(&image.url)))
+}
+
+/// Paints a photograph over `rect`, cut to its shape around `focus`, in the
+/// size among `sizes` that suits the screen. False while it is on its way.
+pub(super) fn paint_photo(
+    ui: &Ui,
+    sizes: &[crate::api::models::Image],
+    rect: Rect,
+    radius: f32,
+    focus: f32,
+    art: &crate::images::ArtLoader,
+) -> bool {
+    if !ui.is_rect_visible(rect) {
+        return false;
+    }
+    let size = photo_size(sizes, art);
+    let reach = covering(size, rect.size());
+    let width = size.map_or(reach, |(width, height)| {
+        reach * (width as f32 / height.max(1) as f32).min(1.0)
+    });
+    let wanted = (width * ui.ctx().pixels_per_point()).ceil() as u32;
+    let Some(url) = crate::api::models::pick_image(sizes, wanted) else {
+        return false;
+    };
+    let cover = CoverAt {
+        url,
+        rect,
+        corner: CornerRadius::same(radius.min(127.0) as u8),
+        focus,
+        reach,
+    };
+    paint_cover_url(ui, cover, Some(art), false) || paint_nearest_copy(ui, cover, Some(art))
 }
 
 /// Paints `cover`'s artwork only if it needs no wait on the network: a
@@ -140,9 +215,9 @@ fn paint_ready_cover_url(
         || paint_nearest_copy(ui, cover, art)
 }
 
-/// The size of the copy of a cover drawn at `rect`.
-fn cover_copy_pixels(ui: &Ui, rect: Rect) -> u32 {
-    crate::images::cover_pixels(rect.width().max(rect.height()) * ui.ctx().pixels_per_point())
+/// The size of the copy a cover is drawn from.
+fn cover_copy_pixels(ui: &Ui, cover: CoverAt<'_>) -> u32 {
+    crate::images::cover_pixels(cover.reach * ui.ctx().pixels_per_point())
 }
 
 /// Paints the copy of `cover`'s artwork already on the GPU that is nearest
@@ -153,7 +228,7 @@ fn paint_nearest_copy(ui: &Ui, cover: CoverAt<'_>, art: Option<&crate::images::A
     let Some(art) = art else {
         return false;
     };
-    let Some(uri) = art.nearest_copy(cover.url, cover_copy_pixels(ui, cover.rect)) else {
+    let Some(uri) = art.nearest_copy(cover.url, cover_copy_pixels(ui, cover)) else {
         return false;
     };
     let image = egui::Image::new(uri.as_str())
@@ -167,7 +242,7 @@ fn paint_nearest_copy(ui: &Ui, cover: CoverAt<'_>, art: Option<&crate::images::A
     art.touch(cover.url);
     let [width, height] = [texture.size.x, texture.size.y].map(|side| side.round() as usize);
     art.note_texture(cover.url, &uri, width, height);
-    paint_cover_texture(ui, texture, cover.rect, cover.corner, false);
+    paint_cover_texture(ui, texture, cover.rect, cover.corner, cover.focus, false);
     true
 }
 
@@ -248,12 +323,18 @@ fn paint_cover_url(
     art: Option<&crate::images::ArtLoader>,
     shift_thumbnail: bool,
 ) -> bool {
-    let CoverAt { url, rect, corner } = cover;
+    let CoverAt {
+        url,
+        rect,
+        corner,
+        focus,
+        ..
+    } = cover;
     if let Some(art) = art {
         art.touch(url);
     }
     let scaled = (url.starts_with("https://") || url.starts_with("http://"))
-        .then(|| crate::images::scaled_uri(url, cover_copy_pixels(ui, rect)));
+        .then(|| crate::images::scaled_uri(url, cover_copy_pixels(ui, cover)));
     let uri = scaled.as_deref().unwrap_or(url);
     let image = egui::Image::new(uri)
         .texture_options(crate::images::COVER_TEXTURE)
@@ -280,7 +361,7 @@ fn paint_cover_url(
         // as soon as egui holds the texture.
         None => crate::images::forget_decoded(ui.ctx(), uri),
     }
-    paint_cover_texture(ui, texture, rect, corner, shift_thumbnail);
+    paint_cover_texture(ui, texture, rect, corner, focus, shift_thumbnail);
     true
 }
 
@@ -289,6 +370,7 @@ fn paint_cover_texture(
     texture: egui::load::SizedTexture,
     rect: Rect,
     corner: CornerRadius,
+    focus: f32,
     shift_thumbnail: bool,
 ) {
     let image_aspect = texture.size.x / texture.size.y;
@@ -299,8 +381,8 @@ fn paint_cover_texture(
         Rect::from_min_max(pos2(inset, 0.0), pos2(1.0 - inset, 1.0))
     } else {
         let visible_height = image_aspect / rect_aspect;
-        let inset = (1.0 - visible_height) / 2.0;
-        Rect::from_min_max(pos2(0.0, inset), pos2(1.0, 1.0 - inset))
+        let top = (1.0 - visible_height) * focus;
+        Rect::from_min_max(pos2(0.0, top), pos2(1.0, top + visible_height))
     };
     if shift_thumbnail {
         // Spotify's larger rendition lands about one thumbnail texel down
@@ -2369,7 +2451,7 @@ pub(crate) fn plays_cell(ui: &Ui, app: &App, row: &TrackRow<'_>, cell: Rect) {
         ui.painter().text(
             pos2(cell.left(), cell.center().y),
             egui::Align2::LEFT_CENTER,
-            util::format_count(*plays),
+            util::format_count(app.locale, *plays),
             theme::regular(13.0),
             app.palette.secondary,
         );
@@ -2841,15 +2923,15 @@ pub fn card_row_height(ui: &mut Ui) -> f32 {
     const SUBTITLE_GAP: f32 = 2.0;
     const BOTTOM_PAD: f32 = 8.0;
     let image_size = CARD_ART;
-    let title_font = theme::semibold(14.0);
-    let subtitle_font = theme::regular(12.5);
+    let title_font = theme::medium(15.5);
+    let subtitle_font = theme::regular(14.0);
     let (title_row, subtitle_row) = ui.fonts_mut(|fonts| {
         (
             fonts.row_height(&title_font),
             fonts.row_height(&subtitle_font),
         )
     });
-    PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD
+    PAD + image_size + TITLE_GAP + 2.0 * title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD
 }
 
 /// A cover-and-title card for grids and shelves.
@@ -2873,8 +2955,8 @@ pub fn card(
     const BOTTOM_PAD: f32 = 8.0;
     let image_size = CARD_ART;
     let text_width = image_size;
-    let title_font = theme::semibold(14.0);
-    let subtitle_font = theme::regular(12.5);
+    let title_font = theme::medium(15.5);
+    let subtitle_font = theme::regular(14.0);
     // Every card reserves the title row and two subtitle rows, whatever its
     // own subtitle needs: a two-line subtitle then sits inside the hover
     // background, and a shelf that mixes one- and two-line subtitles keeps
@@ -2885,8 +2967,13 @@ pub fn card(
             fonts.row_height(&subtitle_font),
         )
     });
-    let height =
-        PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD;
+    let height = PAD
+        + image_size
+        + TITLE_GAP
+        + 2.0 * title_row
+        + SUBTITLE_GAP
+        + 2.0 * subtitle_row
+        + BOTTOM_PAD;
     let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
@@ -2901,13 +2988,19 @@ pub fn card(
     let mut play = false;
     if ui.is_rect_visible(rect) {
         let hovered = ui.rect_contains_pointer(rect);
-        if hovered {
+        let hover = if app.motion.reduced() {
+            if hovered { 1.0 } else { 0.0 }
+        } else {
+            ui.ctx()
+                .animate_bool_with_time(response.id.with("surco-card"), hovered, 0.14)
+        };
+        if hover > 0.0 {
             ui.painter().rect_filled(
                 rect,
                 CornerRadius::same(theme::RADIUS),
                 palette
                     .surface_hover
-                    .gamma_multiply(if palette.dark { 0.8 } else { 1.0 }),
+                    .gamma_multiply(hover * if palette.dark { 0.8 } else { 1.0 }),
             );
         }
         let image_rect = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(image_size));
@@ -2923,10 +3016,10 @@ pub fn card(
             Some(app.backend.art()),
         );
         let text_left = rect.left() + PAD;
-        let title_galley = ellipsized(ui, title, title_font, palette.text, text_width, 1);
+        let title_galley = ellipsized(ui, title, title_font, palette.text, text_width, 2);
         let title_rect = Rect::from_min_size(
             pos2(text_left, image_rect.bottom() + TITLE_GAP),
-            vec2(text_width, title_row),
+            vec2(text_width, title_galley.size().y.max(title_row)),
         );
         let title_pos = match title_galley.job.halign {
             Align::RIGHT => pos2(title_rect.right(), title_rect.top()),
@@ -2956,7 +3049,10 @@ pub fn card(
 
         if playable && hovered {
             let button_rect = Rect::from_center_size(
-                pos2(image_rect.right() - 26.0, image_rect.bottom() - 26.0),
+                pos2(
+                    image_rect.right() - 28.0,
+                    image_rect.bottom() - 28.0 + 7.0 * (1.0 - hover),
+                ),
                 Vec2::splat(44.0),
             );
             let mut child = ui.new_child(
@@ -3012,25 +3108,35 @@ pub fn linked_shelf(
     add_contents: impl FnOnce(&mut Ui),
 ) -> bool {
     ui.add_space(8.0);
-    let clicked = theme::link(ui, title, theme::bold(17.0), palette.text).clicked();
+    let clicked = theme::link(ui, title, theme::bold(24.0), palette.text).clicked();
     shelf_cards(ui, id, add_contents);
     clicked
 }
 
 fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
     ui.add_space(4.0);
+    // A card's hover background reaches past its cover. Let it into the
+    // page's margin, so the covers line up with the title above them.
+    let mut row = ui.available_rect_before_wrap();
+    row.min.x -= CARD_PAD;
+    row.max.x += CARD_PAD;
+    let mut wide = ui.new_child(UiBuilder::new().max_rect(row));
     crate::autoscroll::show(
-        ui,
+        &mut wide,
         id,
         egui::ScrollArea::horizontal(),
         egui::Vec2b::new(true, false),
         |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = CARD_GAP / 2.0;
+                ui.spacing_mut().item_spacing.x = 0.;
                 add_contents(ui);
             });
         },
     );
+    ui.advance_cursor_after_rect(Rect::from_min_size(
+        ui.cursor().min,
+        vec2(ui.available_width(), wide.min_rect().height()),
+    ));
     ui.add_space(12.0);
 }
 
@@ -3163,7 +3269,7 @@ fn skeleton_cards_sized(
 
 pub fn loading_row(ui: &mut Ui, palette: &Palette, locale: Locale) {
     ui.horizontal(|ui| {
-        ui.add_space(8.0);
+        ui.add_space(CARD_PAD);
         theme::spinner(ui, 18.0, palette.accent);
         theme::subtle(ui, palette, &gettext(locale, "Loading…"));
     });
@@ -3186,7 +3292,7 @@ pub fn error_row(ui: &mut Ui, app: &mut App, message: &str, retry: Option<Page>)
     let palette = app.palette;
     let sanitized = sanitize_error_message(message, app.locale);
     ui.horizontal(|ui| {
-        ui.add_space(8.0);
+        ui.add_space(CARD_PAD);
         theme::icon(ui, Icon::CircleAlert, 16.0, palette.danger);
         theme::text(
             ui,
@@ -3540,7 +3646,8 @@ pub fn search_field(
     hint: &str,
     width: f32,
 ) -> egui::Response {
-    let height = 34.0;
+    let global = id == egui::Id::unique("global-search");
+    let height = if global { 46.0 } else { 34.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let has_focus = ui.memory(|memory| memory.has_focus(id));
     let fill = if has_focus {
@@ -3557,13 +3664,21 @@ pub fn search_field(
             egui::StrokeKind::Inside,
         );
     }
-    let icon_rect =
-        Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
+    let icon_rect = Rect::from_center_size(
+        pos2(
+            rect.left() + if global { 24.0 } else { 18.0 },
+            rect.center().y,
+        ),
+        Vec2::splat(if global { 22.0 } else { 16.0 }),
+    );
     Icon::Search
-        .image(palette.secondary, 16.0)
+        .image(palette.secondary, icon_rect.width())
         .paint_at(ui, icon_rect);
     let field_rect = Rect::from_min_max(
-        pos2(rect.left() + 34.0, rect.top() + 1.0),
+        pos2(
+            rect.left() + if global { 44.0 } else { 34.0 },
+            rect.top() + 1.0,
+        ),
         pos2(rect.right() - 30.0, rect.bottom() - 1.0),
     );
     let mut child = ui.new_child(

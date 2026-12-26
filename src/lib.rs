@@ -57,6 +57,7 @@ pub mod skin_previews;
 pub mod soloist;
 pub mod sonos;
 mod storage;
+mod surco_icon;
 pub mod system_fonts;
 pub mod terminate;
 pub mod theme;
@@ -68,3 +69,15 @@ pub mod vis;
 pub mod winamp;
 pub mod window;
 pub mod zeroconf;
+
+pub mod surco_artist;
+pub mod surco_ear;
+pub mod surco_gesture;
+pub mod surco_level;
+pub mod surco_listen;
+#[cfg(windows)]
+pub mod surco_pace;
+pub mod surco_scroll;
+pub mod surco_start;
+#[cfg(feature = "demo")]
+pub mod surco_trace;

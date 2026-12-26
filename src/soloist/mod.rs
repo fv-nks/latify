@@ -2,6 +2,7 @@
 //! started, and keeps its files and credentials separate from librespot.
 mod audio;
 pub mod install;
+pub mod kept;
 mod owned;
 #[cfg(target_os = "linux")]
 mod priority;
@@ -169,6 +170,9 @@ pub enum Update {
     Registered,
     /// The key could not be saved. It still serves until Spotifast quits.
     KeyNotKept,
+    /// Spotify's servers hold the chosen quality for this device, or `false`
+    /// when they could not be told.
+    PrefsKept(bool),
 }
 pub type Notify = Arc<dyn Fn(Update) + Send + Sync>;
 
@@ -273,6 +277,13 @@ fn stored_or_session_key(
     }
 }
 
+/// Reads the installed player while the account is verified, so that Windows
+/// has it in memory, already looked at, when it is time to start it.
+pub async fn warm(dirs: AppDirs) {
+    let root = dirs.state.join("soloist").join("builds");
+    let _ = install::saved(&root, "current.json").await;
+}
+
 async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -> Result<()> {
     let Config {
         dirs,
@@ -351,7 +362,13 @@ async fn run(args: Config, client: Client, mut stopped: watch::Receiver<bool>) -
             "{:x}",
             Sha256::digest(format!("{instance}:{}", data.to_string_lossy()).as_bytes())
         );
-        let name = format!("Spotifast Soloist ({})", &suffix[..8]);
+        // Copies made before the new name stay paired as they were.
+        let called = if crate::paths::earlier_copy() {
+            "Spotifast Soloist"
+        } else {
+            crate::i18n::NAME
+        };
+        let name = format!("{called} ({})", &suffix[..8]);
         // A build that kept crashing here is never started again. The
         // previous build stands in if the newer ones are bad.
         let trial = install::trial(&root).await;
@@ -994,10 +1011,8 @@ async fn keep_output(
     listening: &Arc<tokio::sync::Notify>,
     outputs: Vec<Output>,
 ) {
-    let Ok(file) = tokio::fs::File::create(path).await else {
-        return;
-    };
-    let file = Arc::new(tokio::sync::Mutex::new((file, 0)));
+    let (lines, kept) = tokio::sync::mpsc::channel(OUTPUT_WAITING);
+    tokio::spawn(write_output(path.to_owned(), kept));
     let redaction = Arc::new(redaction);
     let watch = Watch {
         notify: notify.clone(),
@@ -1008,7 +1023,7 @@ async fn keep_output(
             output,
             redaction.clone(),
             watch.clone(),
-            file.clone(),
+            lines.clone(),
         ));
     }
 }
@@ -1084,6 +1099,8 @@ struct Watch {
 }
 
 const OUTPUT_LIMIT: usize = 1 << 20;
+/// How many lines wait for a busy disk before the next ones are left out.
+const OUTPUT_WAITING: usize = 8192;
 
 const LISTENING_LINE: &str = "websocket server listening on ";
 const REGISTERED_LINE: &str = "hm://connect-state/v1/cluster";
@@ -1095,14 +1112,34 @@ const REROUTE_LIMIT: Duration = Duration::from_secs(5);
 /// A second dropped event socket this soon after the last ends the player.
 const RECONNECT_WINDOW: Duration = Duration::from_secs(30);
 
+/// Writes the output down, apart from who reads it: a disk that stops for
+/// some seconds must not stop the music's player with it.
+async fn write_output(path: std::path::PathBuf, mut lines: tokio::sync::mpsc::Receiver<String>) {
+    use tokio::io::AsyncWriteExt;
+    let mut file = tokio::fs::File::create(path).await.ok();
+    let mut written = 0;
+    let mut batch = Vec::new();
+    while lines.recv_many(&mut batch, 256).await > 0 {
+        let text = batch.drain(..).collect::<String>();
+        if let Some(file) = file
+            .as_mut()
+            .filter(|_| written + text.len() <= OUTPUT_LIMIT)
+        {
+            written += text.len();
+            let _ = file.write_all(text.as_bytes()).await;
+            let _ = file.flush().await;
+        }
+    }
+}
+
 /// Drains one of the child's streams to the end, as a full pipe would stall it.
 async fn copy_output(
     stream: impl tokio::io::AsyncRead + Unpin,
     redaction: Arc<redact::Redaction>,
     watch: Watch,
-    file: Arc<tokio::sync::Mutex<(tokio::fs::File, usize)>>,
+    kept: tokio::sync::mpsc::Sender<String>,
 ) {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    use tokio::io::AsyncBufReadExt;
     let mut lines = tokio::io::BufReader::new(stream).lines();
     let mut reader = quality::Reader::default();
     let mut registered = false;
@@ -1118,13 +1155,8 @@ async fn copy_output(
         if let Some(stream) = reader.line(&line) {
             (watch.notify)(Update::Stream(Some(stream)));
         }
-        let line = format!("{}\n", redaction.line(&line));
-        let mut file = file.lock().await;
-        if file.1 + line.len() <= OUTPUT_LIMIT {
-            file.1 += line.len();
-            let _ = file.0.write_all(line.as_bytes()).await;
-            let _ = file.0.flush().await;
-        }
+        // Never waits: see `write_output`.
+        let _ = kept.try_send(format!("{}\n", redaction.line(&line)));
     }
 }
 
@@ -1264,13 +1296,48 @@ mod tests {
             Ok(None)
         ));
     }
+    /// A disk that stops writing must not stop the player, whose pipe holds
+    /// only so much.
+    #[tokio::test]
+    async fn soloist_output_is_drained_while_nothing_is_written_down() {
+        use tokio::io::AsyncWriteExt;
+        let (lines, mut stuck) = tokio::sync::mpsc::channel(4);
+        let (mut child, stream) = tokio::io::duplex(256);
+        let copy = tokio::spawn(copy_output(
+            stream,
+            Arc::new(redact::Redaction::new("secret", "listener")),
+            Watch {
+                notify: Arc::new(|_| {}),
+                listening: Arc::default(),
+            },
+            lines,
+        ));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            for _ in 0..500 {
+                child
+                    .write_all(b"another line of the player\n")
+                    .await
+                    .unwrap();
+            }
+            drop(child);
+            copy.await.unwrap();
+        })
+        .await
+        .expect("the player goes on");
+        let mut kept = 0;
+        while stuck.recv().await.is_some() {
+            kept += 1;
+        }
+        assert_eq!(kept, 4, "the first lines are the ones that stay");
+    }
     #[tokio::test]
     async fn soloist_output_is_redacted_and_its_signals_reported() {
         use tokio::io::AsyncWriteExt;
         // The system's temporary folder, as the other tests here use: a
         // checkout copied without its target folder has no ./target.
         let path = std::env::temp_dir().join(format!("soloist-output-{}", rand::random::<u64>()));
-        let file = tokio::fs::File::create(&path).await.unwrap();
+        let (lines, kept) = tokio::sync::mpsc::channel(OUTPUT_WAITING);
+        let writer = tokio::spawn(write_output(path.clone(), kept));
         let (mut child, stream) = tokio::io::duplex(4096);
         let updates = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = updates.clone();
@@ -1282,7 +1349,7 @@ mod tests {
                 notify: Arc::new(move |update| seen.lock().unwrap().push(update)),
                 listening: listening.clone(),
             },
-            Arc::new(tokio::sync::Mutex::new((file, 0))),
+            lines,
         ));
         child
             .write_all(
@@ -1300,6 +1367,7 @@ mod tests {
             .unwrap();
         drop(child);
         copy.await.unwrap();
+        writer.await.unwrap();
         let kept = tokio::fs::read_to_string(&path).await.unwrap();
         tokio::fs::remove_file(&path).await.unwrap();
         assert!(kept.starts_with("started with <key>\napi: websocket server listening on 127.0.0.1:50389\nlogged in as <account>\n"));

@@ -170,7 +170,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                                 .route
                                 .as_ref()
                                 .and_then(|route| how(route, locale))
-                                .unwrap_or_else(|| notice.reason.clone().into());
+                                .unwrap_or_else(|| {
+                                    let [english, spanish] = crate::updates::BY_HAND;
+                                    if notice.reason == english {
+                                        crate::i18n::say(locale, english, spanish).into()
+                                    } else {
+                                        notice.reason.clone().into()
+                                    }
+                                });
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(how.as_ref())

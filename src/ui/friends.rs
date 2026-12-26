@@ -36,13 +36,13 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
         .frame(
             Frame::new()
                 .fill(palette.panel)
+                .corner_radius(8)
+                .outer_margin(Margin::symmetric(8, 0))
                 .inner_margin(Margin::symmetric(12, 12)),
         );
     let response = panel.show(ui, |ui| {
         // The panel sits where the Queue would, under the same controls.
-        let window_controls =
-            super::window_controls_reservation(ui.ctx(), true, false, ui.available_width());
-        ui.add_space(window_controls.queue_top);
+        ui.add_space(2.0);
         let mut close = false;
         egui::Sides::new().shrink_left().show(
             ui,
@@ -106,6 +106,19 @@ fn contents(app: &mut App, ui: &mut egui::Ui) {
         ui.add(egui::Label::new(galley));
         ui.add_space(8.0);
         super::settings::spotify_access_control(app, ui);
+        ui.add_space(12.0);
+        if locale == crate::i18n::Locale::Spanish {
+            let note = crate::bidi::layout(
+                ui.painter(),
+                "Este permiso opcional conecta otra sesión de Spotify sin cambiar tu reproductor. Solo verás a quienes compartan su actividad. Spotify puede limitar esta función.",
+                theme::regular(13.0),
+                palette.secondary,
+                ui.available_width(),
+                usize::MAX,
+                None,
+            );
+            ui.add(egui::Label::new(note));
+        }
         return;
     }
     match &app.friends {

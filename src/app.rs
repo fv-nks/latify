@@ -85,8 +85,6 @@ const TOAST_DEDUPE: Duration = Duration::from_secs(3);
 /// Spotify's answer after a cooldown describes the request it turned away,
 /// not the device list read a minute earlier.
 const DEVICE_FAILURE_FRESH: Duration = Duration::from_secs(30);
-/// Match other interface animations: one frame at 60 Hz.
-const TOAST_FRAME: Duration = Duration::from_millis(16);
 const OPTIMISTIC_HOLD: Duration = Duration::from_millis(2500);
 /// How long a cover whose colour could not be read waits to be asked again,
 /// doubling after each failure, and how many times it is read in all.
@@ -499,6 +497,9 @@ pub struct App {
     /// once it has said; 0 before. Not saved: the window may open on
     /// another screen next time.
     pub screen_hz: u32,
+    /// How loud the music sounds, for the lyrics' background.
+    pub surco_level: crate::surco_level::Meter,
+    pub(crate) surco_voyage: crate::ui::voyage::Voyage,
     /// Whether the desktop asks for less motion.
     pub motion: crate::motion::Motion,
     /// macOS: whether the Dock shows Spotifast as this window last made it,
@@ -561,6 +562,11 @@ pub struct App {
     pub soloist_audio: bool,
     pub soloist_streams: Vec<crate::soloist::quality::Stream>,
     pub soloist_prefs_changed: Option<Instant>,
+    /// When Soloist restarts with changed preferences at the latest: at once
+    /// when Spotify answers that it holds them.
+    soloist_prefs_restart: Option<Instant>,
+    /// Whether Spotify's servers took the chosen quality, once they answered.
+    pub soloist_prefs_kept: Option<bool>,
     pub soloist_onboarding: crate::settings::SoloistOnboarding,
     pub soloist_key: String,
     pub soloist_device_id: Option<String>,
@@ -749,6 +755,7 @@ pub struct App {
     uploaded_covers: std::collections::HashMap<String, crate::playlist_cover::PendingCover>,
     pub show_queue_panel: bool,
     pub show_lyrics_panel: bool,
+    pub surco_stage: bool,
     /// Friend activity takes the right panel's place, so at most one of the
     /// Queue, Lyrics and Friend activity is open.
     pub show_friends_panel: bool,
@@ -763,6 +770,9 @@ pub struct App {
     pub lyrics_fullscreen_seen: bool,
     lyrics_fullscreen_restoring: Option<bool>,
     lyrics_restore_maximized: bool,
+    /// Whether the window was maximized before the full screen it was closed
+    /// in, for when eframe restores that only after the first frame.
+    left_maximized: bool,
     pub lyrics_backdrop: crate::images::LyricsBackdrop,
     pub softened_covers: crate::images::SoftenedCovers,
     /// The track the lyrics below are for.
@@ -942,6 +952,8 @@ pub struct App {
     artist_metadata_reads: HashMap<String, ArtistMetadataRead>,
     /// Upcoming releases read with artist play counts, kept only for this account.
     pub artist_prereleases: HashMap<String, crate::prerelease::UpcomingRelease>,
+    /// Artists' pictures and biographies, read in the same answer.
+    pub artist_about: HashMap<String, std::sync::Arc<crate::surco_artist::ArtistAbout>>,
     play_count_generation: u64,
     /// User ids resolved to avatar picture urls, asked for alongside the
     /// names; `None` while unknown or when Spotify gives no picture.
@@ -1041,7 +1053,7 @@ const RECENTS_PAGE: u32 = 50;
 /// Who the desktop's media controls belong to. Links to Spotify, as
 /// `spotify:` URIs or web addresses, are what they may ask Spotifast to open.
 fn media_app() -> fastframe_now_playing::App {
-    let mut app = fastframe_now_playing::App::new("spotifast", "Spotifast");
+    let mut app = fastframe_now_playing::App::new("latify", "Latify");
     app.uri_schemes = vec!["spotify".into(), "https".into(), "http".into()];
     app
 }
@@ -1126,12 +1138,21 @@ const TRAY_WAIT: Duration = Duration::from_secs(30);
 const STARTS_WINDOWED: bool =
     cfg!(windows) || (cfg!(target_os = "linux") && !cfg!(feature = "demo"));
 
+/// Whether only the full-screen lyrics can make the main window full screen.
+/// Windows has no other way in or out of it for a frameless window, so any
+/// other full screen is one that was left behind, and must not be returned to.
+const LYRICS_OWN_FULLSCREEN: bool = cfg!(windows);
+
 /// How long a returning listener may see the loading screen for one step of
 /// Soloist's start. Past this the app opens and a banner carries on.
 const SOLOIST_LOADING_GRACE: Duration = Duration::from_secs(10);
 /// How soon to look again for a Soloist that just signed in: Spotify lists it
 /// about a second later.
 const SOLOIST_DEVICE_RETRY: Duration = Duration::from_secs(1);
+/// The same in the first moments, when someone who just opened the app may
+/// already have pressed Play.
+const SOLOIST_DEVICE_FIRST_RETRY: Duration = Duration::from_millis(400);
+const SOLOIST_DEVICE_FIRST: Duration = Duration::from_secs(6);
 /// Every start reports pairing until Soloist answers, and a dropped session
 /// usually comes back. Only past this does it need the listener.
 pub(crate) const SOLOIST_PAIRING_GRACE: Duration = Duration::from_secs(20);
@@ -1146,6 +1167,9 @@ const SOLOIST_STABLE: Duration = Duration::from_secs(60);
 /// How long Soloist's preferences settle before it restarts with them, so
 /// several changes in a row cost one restart.
 const SOLOIST_PREFS_SETTLE: Duration = Duration::from_millis(600);
+/// How long a changed preference waits for Spotify to hold it before Soloist
+/// restarts anyway.
+const SOLOIST_PREFS_WAIT: Duration = Duration::from_secs(9);
 /// How many of Soloist's format reports to keep: it opens the next song's
 /// file before the current one ends, so they are matched by track URI.
 const SOLOIST_STREAMS_KEPT: usize = 3;
@@ -1160,8 +1184,12 @@ const LYRICS_RETRIES: [Duration; 4] = [
 const SOLOIST_VOLUME_PACE: Duration = Duration::from_millis(100);
 
 /// The tray menu's Play or Pause entry, for what is playing.
-fn play_pause_label(playing: bool) -> &'static str {
-    if playing { "Pause" } else { "Play" }
+fn play_pause_label(locale: Locale, playing: bool) -> &'static str {
+    if playing {
+        crate::i18n::say(locale, "Pause", "Pausar")
+    } else {
+        crate::i18n::say(locale, "Play", "Reproducir")
+    }
 }
 
 /// macOS: whether the Dock shows Spotifast. Settings can take it out, but
@@ -1190,23 +1218,30 @@ fn tray_icon_colour(choice: crate::settings::TrayIcon) -> fastframe_tray::IconCo
 
 /// The tray item: Spotifast's icon, and a menu that shows or hides the
 /// window, controls playback and quits.
-fn tray_config() -> fastframe_tray::Config {
+fn tray_config(locale: Locale) -> fastframe_tray::Config {
+    use crate::i18n::say;
     use fastframe_tray::MenuItem;
     fastframe_tray::Config {
-        id: "spotifast",
-        title: "Spotifast".into(),
-        icon: util::app_icon_rgba,
+        id: "latify",
+        title: "Latify".into(),
+        icon: crate::surco_icon::icon,
         template_icon: Some(util::tray_template_rgba),
         themed_icon: true,
         menu: vec![
-            MenuItem::action(TRAY_SHOW, "Show or hide Spotifast"),
-            MenuItem::action(TRAY_MAIN_WINDOW, "Open main window"),
+            MenuItem::action(
+                TRAY_SHOW,
+                say(locale, "Show or hide Latify", "Mostrar u ocultar Latify"),
+            ),
+            MenuItem::action(
+                TRAY_MAIN_WINDOW,
+                say(locale, "Open the main window", "Abrir ventana principal"),
+            ),
             MenuItem::Separator,
-            MenuItem::action(TRAY_PLAY_PAUSE, play_pause_label(false)),
-            MenuItem::action(TRAY_NEXT, "Next"),
-            MenuItem::action(TRAY_PREVIOUS, "Previous"),
+            MenuItem::action(TRAY_PLAY_PAUSE, play_pause_label(locale, false)),
+            MenuItem::action(TRAY_NEXT, say(locale, "Next", "Siguiente")),
+            MenuItem::action(TRAY_PREVIOUS, say(locale, "Previous", "Anterior")),
             MenuItem::Separator,
-            MenuItem::action(TRAY_QUIT, "Quit"),
+            MenuItem::action(TRAY_QUIT, say(locale, "Quit Latify", "Salir de Latify")),
         ],
     }
 }
@@ -1305,7 +1340,7 @@ impl App {
         let wake = waker.clone();
         let mut tray = options
             .tray
-            .then(|| fastframe_tray::Tray::spawn(tray_config(), move || wake.wake()))
+            .then(|| fastframe_tray::Tray::spawn(tray_config(locale), move || wake.wake()))
             .flatten();
         if let Some(tray) = &mut tray {
             tray.set_icon_colour(tray_icon_colour(settings.tray_icon));
@@ -1360,6 +1395,8 @@ impl App {
             keep_awake: None,
             budget: crate::power::Budget::default(),
             screen_hz: 0,
+            surco_level: Default::default(),
+            surco_voyage: Default::default(),
             motion: crate::motion::Motion::default(),
             #[cfg(target_os = "macos")]
             dock_icon_shown: None,
@@ -1392,6 +1429,8 @@ impl App {
             soloist_audio: false,
             soloist_streams: Vec::new(),
             soloist_prefs_changed: None,
+            soloist_prefs_restart: None,
+            soloist_prefs_kept: None,
             soloist_onboarding,
             soloist_key: String::new(),
             soloist_device_id: None,
@@ -1515,6 +1554,7 @@ impl App {
             uploaded_covers: Default::default(),
             show_queue_panel: session.queue_open.unwrap_or(false),
             show_lyrics_panel: false,
+            surco_stage: false,
             show_friends_panel: false,
             friends: Loadable::NotLoaded,
             friends_in_flight: false,
@@ -1524,6 +1564,7 @@ impl App {
             lyrics_fullscreen_seen: false,
             lyrics_fullscreen_restoring: None,
             lyrics_restore_maximized: false,
+            left_maximized: false,
             lyrics_backdrop: Default::default(),
             softened_covers: Default::default(),
             lyrics_uri: None,
@@ -1612,6 +1653,7 @@ impl App {
             play_counts: HashMap::new(),
             play_count_reads: HashMap::new(),
             artist_prereleases: HashMap::new(),
+            artist_about: HashMap::new(),
             artist_metadata_reads: HashMap::new(),
             play_count_generation: 0,
             user_names_revision: 0,
@@ -1685,7 +1727,7 @@ impl App {
     /// Per-window setup: fonts, icons, loaders, theme. Called every time a
     /// window is (re)created around this long-lived application state.
     pub fn attach(&mut self, ctx: &egui::Context) {
-        theme::install(ctx);
+        theme::open(ctx);
         ctx.add_bytes_loader(std::sync::Arc::new(self.backend.art().clone()));
         ctx.add_image_loader(std::sync::Arc::new(self.backend.art().scaler()));
         // The covers the last window's egui held are gone with it.
@@ -1744,13 +1786,17 @@ impl App {
             return;
         }
         let restored_full_screen = ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+        self.left_maximized =
+            !restored_full_screen && lyrics_left.is_some_and(|mode| mode.maximized);
         let lyrics_left = lyrics_left.or_else(|| {
             (STARTS_WINDOWED && restored_full_screen).then(crate::settings::WindowMode::default)
         });
         if let Some(mode) = lyrics_left
             && restored_full_screen
         {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(mode.fullscreen));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(
+                mode.fullscreen && !LYRICS_OWN_FULLSCREEN,
+            ));
             if mode.maximized {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
             }
@@ -2832,6 +2878,11 @@ impl App {
         self.art_palettes.get(&url).map(Vec::as_slice)
     }
 
+    /// The colours of a cover [`Self::tint_for`] has read, the accent first.
+    pub fn palette_for(&self, url: &str) -> Option<&[[u8; 3]]> {
+        self.art_palettes.get(url).map(Vec::as_slice)
+    }
+
     pub fn tint_for(&mut self, url: Option<&str>) -> Option<Color32> {
         let url = url?;
         if let Some(color) = self.accents.get(url) {
@@ -3504,6 +3555,12 @@ impl App {
                 }
             }
             Update::Stream(None) => self.soloist_streams.clear(),
+            Update::PrefsKept(kept) => {
+                self.soloist_prefs_kept = Some(kept);
+                if self.soloist_prefs_restart.is_some() {
+                    self.soloist_prefs_restart = Some(Instant::now());
+                }
+            }
             Update::KeyNotKept => {
                 let message = if crate::credentials::sealed_by_portal() {
                     gettext(self.locale, "Soloist will use this key until Spotifast quits, but can't save it: no Secret portal backend answered. Enable one, such as GNOME Keyring or KWallet, to keep the key.")
@@ -3555,6 +3612,15 @@ impl App {
     }
 
     fn apply_soloist_prefs_when_due(&mut self, ctx: &egui::Context) {
+        if let Some(restart) = self.soloist_prefs_restart {
+            let now = Instant::now();
+            if now < restart {
+                ctx.request_repaint_after(restart - now);
+            } else {
+                self.soloist_prefs_restart = None;
+                self.restart_soloist_with_prefs(ctx);
+            }
+        }
         let Some(changed) = self.soloist_prefs_changed else {
             return;
         };
@@ -3566,6 +3632,25 @@ impl App {
         }
         self.soloist_prefs_changed = None;
         self.save_settings();
+        // Soloist reads the quality Spotify holds for its device as it signs
+        // in, so Spotify hears the new one first and the song that carries on
+        // already arrives with it.
+        if self.settings.soloist_enabled
+            && let Some(device) = self.soloist_device_id.clone()
+        {
+            self.soloist_prefs_kept = None;
+            self.soloist_prefs_restart = Some(now + SOLOIST_PREFS_WAIT);
+            self.backend.send(Command::KeepSoloistPrefs {
+                device,
+                prefs: self.soloist_prefs(),
+            });
+            ctx.request_repaint_after(SOLOIST_PREFS_WAIT);
+            return;
+        }
+        self.restart_soloist_with_prefs(ctx);
+    }
+
+    fn restart_soloist_with_prefs(&mut self, ctx: &egui::Context) {
         if self.settings.soloist_enabled {
             // New preferences are no request to play here: Soloist takes
             // playback back only if it had it, never from another device.
@@ -3622,6 +3707,7 @@ impl App {
             self.soloist_settled = true;
             self.soloist_retry_at = None;
             self.soloist_bound_at = Some(Instant::now());
+            crate::surco_start::reached("songs can be played");
             // A setup resumed from an earlier run has nothing left to show.
             if self.soloist_onboarding == crate::settings::SoloistOnboarding::Setup
                 && !self.soloist_setup_chosen
@@ -3662,6 +3748,7 @@ impl App {
         match &status {
             AuthStatus::Connected { .. } => {
                 self.sign_in_url = None;
+                crate::surco_start::reached("the account is verified");
                 if self.settings.soloist_enabled {
                     self.soloist_status_at = Instant::now();
                     self.backend.send(Command::Soloist {
@@ -3770,7 +3857,10 @@ impl App {
                         }
                         if matches!(self.lyrics, Loadable::Loaded(None) | Loadable::Failed(_)) {
                             self.lyrics = Loadable::NotLoaded;
-                            if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
+                            if self.surco_stage
+                                || self.show_lyrics_panel
+                                || self.lyrics_fullscreen.is_some()
+                            {
                                 self.request_lyrics();
                             }
                         }
@@ -4044,6 +4134,7 @@ impl App {
         self.prerelease_request = None;
         self.artist_pages.clear();
         self.artist_prereleases.clear();
+        self.artist_about.clear();
         self.artist_metadata_reads.clear();
         self.play_counts.clear();
         self.play_count_reads.clear();
@@ -4689,7 +4780,7 @@ impl App {
         {
             self.refresh_queue(true);
         }
-        if self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
+        if self.surco_stage || self.show_lyrics_panel || self.lyrics_fullscreen.is_some() {
             // Fullscreen shows lyrics without the panel flag when the
             // queue column is open; a track change must refresh them.
             self.request_lyrics();
@@ -4955,7 +5046,7 @@ impl App {
             }
             let awaited = self.soloist_device_awaited();
             let fresh = if self.soloist_device_retry_soon() {
-                SOLOIST_DEVICE_RETRY
+                self.soloist_device_retry()
             } else {
                 DEVICES_FRESH
             };
@@ -5261,6 +5352,7 @@ impl App {
     /// skin, whose panel has it; not on a trip to full screen from a skin,
     /// which took it along; and not while MilkDrop is behind the lyrics. One
     /// child draws at a time, and the window comes back when that ends.
+    #[cfg(feature = "milkdrop")]
     fn plain_milkdrop_wanted(&self) -> bool {
         self.settings.milkdrop_open
             && !self.milkdrop_framed()
@@ -5968,7 +6060,12 @@ impl App {
         let dark = ctx.theme() == egui::Theme::Dark;
         let palette = self.custom_palette(dark).unwrap_or_else(|| {
             if dark {
-                Palette::dark()
+                let mut base = Palette::surco(self.settings.surco_background);
+                if let Some([r, g, b]) = self.settings.surco_accent {
+                    base.accent = Color32::from_rgb(r, g, b);
+                    base.accent_hover = base.accent.lerp_to_gamma(Color32::WHITE, 0.15);
+                }
+                base
             } else {
                 Palette::light()
             }
@@ -6074,10 +6171,9 @@ impl App {
                 MenuCommand::VolumeDown => (Action::VolumeBy(-5), false),
                 MenuCommand::ToggleMute => (Action::ToggleMute, false),
                 MenuCommand::CheckForUpdates => (Action::CheckForUpdates, false),
-                MenuCommand::OpenRepo => (
-                    Action::OpenUrl("https://github.com/crmne/spotifast".into()),
-                    false,
-                ),
+                MenuCommand::OpenRepo => {
+                    (Action::OpenUrl(crate::updates::REPOSITORY.into()), false)
+                }
                 MenuCommand::Home => (Action::Open(Page::Home), true),
                 MenuCommand::Search => (Action::FocusSearch, true),
                 MenuCommand::LikedSongs => (Action::Open(Page::LikedSongs), true),
@@ -6360,7 +6456,7 @@ impl App {
             && self.tray_playing != playing
         {
             self.tray_playing = playing;
-            tray.set_label(TRAY_PLAY_PAUSE, play_pause_label(playing));
+            tray.set_label(TRAY_PLAY_PAUSE, play_pause_label(self.locale, playing));
         }
         if let Some(tray) = &mut self.tray {
             // Changes the item only when the setting did.
@@ -8467,6 +8563,10 @@ impl App {
                     .insert(uri.clone(), upcoming.clone());
             } else {
                 self.artist_prereleases.remove(&uri);
+            }
+            if let Some(about) = &data.about {
+                self.artist_about
+                    .insert(uri.clone(), std::sync::Arc::new(about.clone()));
             }
         }
         let read = match result {
@@ -10576,6 +10676,7 @@ impl App {
     // ---- navigation ------------------------------------------------------------
 
     pub fn open(&mut self, page: Page) {
+        self.surco_stage = false;
         self.pending_link = None;
         self.linked_song = None;
         self.prerelease_request = None;
@@ -11772,6 +11873,15 @@ impl App {
 
     fn toggle_play(&mut self) {
         let playing = self.now_playing().map(|now| now.playing);
+        // A Soloist that just started holds no song, and one still on its way
+        // cannot be told to go on: both start the remembered one, at its place.
+        let coming = self.soloist_waiting() && self.soloist_recovering();
+        if (coming || self.targets_own_soloist())
+            && self.now_playing_live().is_none()
+            && self.resume_last()
+        {
+            return;
+        }
         match self.target() {
             Target::Local => {
                 if self.local.is_active() {
@@ -13220,6 +13330,25 @@ impl App {
     /// Apply one queued UI action after drawing, updating optimistic local state
     /// and scheduling any backend work or preference persistence it requires.
     pub(crate) fn apply(&mut self, action: Action, ctx: &egui::Context) {
+        if self.surco_stage {
+            if matches!(&action, Action::Back | Action::ToggleLyricsPanel) {
+                self.leave_lyrics_fullscreen(ctx);
+                self.surco_stage = false;
+                return;
+            }
+            if matches!(
+                &action,
+                Action::Open(_)
+                    | Action::OpenLink(_)
+                    | Action::OpenUri(_)
+                    | Action::FocusSearch
+                    | Action::Forward
+                    | Action::SignOut
+                    | Action::ToggleWinampWindow
+            ) {
+                self.surco_stage = false;
+            }
+        }
         // Covers buttons, row double-clicks, keyboard/media shortcuts and IPC
         // before any optimistic state or queued request can change.
         let held = self.soloist_recovering()
@@ -13280,6 +13409,7 @@ impl App {
                 | Action::SignOut
                 | Action::ToggleWinampWindow
                 | Action::ToggleFriendsPanel
+                | Action::ToggleSurcoCover
         ) {
             // ToggleQueuePanel is deliberately absent: in lyrics fullscreen
             // it flips the queue column instead of leaving the view.
@@ -14167,6 +14297,51 @@ impl App {
                     self.refresh_queue(true);
                 }
             }
+            Action::SurcoWheel(speed) => {
+                self.settings.surco_wheel = speed.min(2);
+                self.mark_settings_dirty();
+            }
+            Action::SurcoAccent(accent) => {
+                self.settings.surco_accent = accent;
+                self.apply(Action::SetTheme(crate::settings::ThemeChoice::Dark), ctx);
+                self.mark_settings_dirty();
+            }
+            Action::ToggleSurcoVisuals => {
+                self.settings.surco_visuals_only = !self.settings.surco_visuals_only;
+                self.mark_settings_dirty();
+            }
+            Action::HideSurcoVisual => crate::ui::visuals::hide_current(self),
+            Action::ChooseSurcoVisuals => {
+                self.leave_lyrics_fullscreen(ctx);
+                self.surco_stage = false;
+                crate::ui::settings::search_for(
+                    ctx,
+                    crate::i18n::say(self.locale, "Visuals", "Visuales"),
+                );
+                self.apply(Action::Open(Page::Settings), ctx);
+            }
+            Action::NextSurcoVisual => {
+                crate::ui::voyage::skip(self);
+                ctx.request_repaint();
+            }
+            Action::ToggleSurcoLyrics | Action::ToggleLyricsPanel
+                if self.lyrics_fullscreen.is_some()
+                    && !self.surco_stage
+                    && !self.show_lyrics_panel =>
+            {
+                // Out of full screen, to what was there before.
+                self.leave_lyrics_fullscreen(ctx);
+            }
+            Action::ToggleSurcoLyrics => {
+                self.leave_lyrics_fullscreen(ctx);
+                self.surco_stage = !self.surco_stage;
+                self.show_lyrics_panel = false;
+                self.lyrics_line_shown = None;
+                if self.surco_stage {
+                    self.lyrics_following = true;
+                    self.request_lyrics();
+                }
+            }
             Action::ToggleLyricsPanel => {
                 self.leave_lyrics_fullscreen(ctx);
                 self.show_lyrics_panel = !self.show_lyrics_panel;
@@ -14176,6 +14351,38 @@ impl App {
                     self.lyrics_following = true;
                     self.request_lyrics();
                 }
+            }
+            Action::PreviewSurcoQueue => {
+                // One read on a new visible track, never a polling loop.
+                // A recent update or another queue surface owns its own read.
+                if !self.offline
+                    && !self.resume_only()
+                    && self
+                        .queue_fetched_at
+                        .is_none_or(|time| time.elapsed() > Duration::from_secs(2))
+                {
+                    self.refresh_queue(false);
+                }
+            }
+            Action::PreviewSurcoArtist(id) => {
+                let page = self.artist_pages.entry(id.clone()).or_default();
+                if !self.offline && self.network_reachable && page.artist.needs_load() {
+                    page.artist = Loadable::Loading;
+                    self.backend.api(ApiRequest::Artist { id });
+                }
+            }
+            Action::ToggleSurcoCover => {
+                let other =
+                    self.show_queue_panel || self.show_lyrics_panel || self.show_friends_panel;
+                self.settings.surco_cover_hidden = !other && !self.settings.surco_cover_hidden;
+                self.show_queue_panel = false;
+                self.show_lyrics_panel = false;
+                self.show_friends_panel = false;
+                self.mark_settings_dirty();
+            }
+            Action::SetSurcoBackground(rgb) => {
+                self.settings.surco_background = rgb;
+                self.apply(Action::SetTheme(crate::settings::ThemeChoice::Dark), ctx);
             }
             Action::ToggleFriendsPanel => {
                 self.show_friends_panel = !self.show_friends_panel;
@@ -14189,7 +14396,8 @@ impl App {
                 if fullscreen && self.lyrics_fullscreen.is_none() {
                     self.lyrics_fullscreen =
                         Some(self.lyrics_fullscreen_restoring.take().unwrap_or_else(|| {
-                            ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
+                            !LYRICS_OWN_FULLSCREEN
+                                && ctx.input(|input| input.viewport().fullscreen.unwrap_or(false))
                         }));
                     #[cfg(windows)]
                     {
@@ -14204,13 +14412,9 @@ impl App {
                         }
                     }
                     self.lyrics_fullscreen_seen = false;
-                    // The queue flag is preserved: an open side panel becomes
-                    // the fullscreen queue column instead of vanishing. The
-                    // lyrics panel yields, so normal mode never shows both.
-                    if !self.show_queue_panel {
-                        self.show_lyrics_panel = true;
-                    }
-                    self.show_friends_panel = false;
+                    // The side panels keep their flags. An open queue becomes
+                    // the fullscreen queue column, and whatever was beside the
+                    // page before, the cover included, is there again after.
                     self.lyrics_following = true;
                     self.lyrics_line_shown = None;
                     self.request_lyrics();
@@ -14222,7 +14426,7 @@ impl App {
             Action::LyricsLineShown(line) => {
                 // Escape or navigation may already have left the view earlier
                 // in this frame. The returning panel still needs to reposition.
-                if self.lyrics_fullscreen.is_some() {
+                if self.surco_stage || self.lyrics_fullscreen.is_some() {
                     self.lyrics_line_shown = Some(line);
                 }
             }
@@ -15517,6 +15721,14 @@ impl App {
             && self.soloist_status_at.elapsed() < SOLOIST_PAIRING_GRACE
     }
 
+    fn soloist_device_retry(&self) -> Duration {
+        if self.soloist_status_at.elapsed() < SOLOIST_DEVICE_FIRST {
+            SOLOIST_DEVICE_FIRST_RETRY
+        } else {
+            SOLOIST_DEVICE_RETRY
+        }
+    }
+
     /// The soonest that playback, a pending play or polling needs the logic
     /// to run again, if any of them does.
     fn next_pass(&self) -> Option<Duration> {
@@ -15543,7 +15755,7 @@ impl App {
             && !self.devices_loading)
             .then(|| {
                 self.devices_fetched_at.map_or(Duration::ZERO, |at| {
-                    SOLOIST_DEVICE_RETRY.saturating_sub(at.elapsed())
+                    self.soloist_device_retry().saturating_sub(at.elapsed())
                 })
             });
         [playing, pending, polling, timers, pushed, soloist]
@@ -15732,9 +15944,9 @@ impl App {
     /// Keeps the current track in the window and taskbar title (#94).
     fn sync_window_title(&mut self, ctx: &egui::Context) {
         let title = match self.now_playing().filter(|now| now.playing) {
-            Some(now) if now.subtitle.is_empty() => format!("{} - Spotifast", now.title),
+            Some(now) if now.subtitle.is_empty() => format!("{} - Latify", now.title),
             Some(now) => format!("{} - {}", now.subtitle, now.title),
-            None => "Spotifast".to_string(),
+            None => "Latify".to_string(),
         };
         if title != self.window_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
@@ -15771,6 +15983,20 @@ impl App {
             self.lyrics_fullscreen_restoring = None;
             self.lyrics_restore_maximized = false;
         }
+        if LYRICS_OWN_FULLSCREEN
+            && self.lyrics_fullscreen.is_none()
+            && self.lyrics_fullscreen_restoring.is_none()
+            && !self.settings.winamp_window
+            && !self.switch_intent
+            && ctx.input(|input| input.viewport().fullscreen == Some(true))
+        {
+            self.lyrics_restore_maximized = std::mem::take(&mut self.left_maximized);
+            self.lyrics_fullscreen_restoring = Some(false);
+            ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+            if self.lyrics_restore_maximized {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
+            }
+        }
         if self.lyrics_fullscreen.is_some() {
             if ctx.input(|input| input.viewport().fullscreen.unwrap_or(false)) {
                 self.lyrics_fullscreen_seen = true;
@@ -15789,6 +16015,7 @@ impl App {
             self.lyrics_after_switch = false;
             self.actions.push(Action::SetLyricsFullscreen(true));
         }
+        let shown_toasts = self.toasts.len();
         if self.settings.winamp_window {
             crate::ui::winamp::show(self, ui);
         } else {
@@ -15811,8 +16038,10 @@ impl App {
         self.refresh_frame_now();
         self.sync_media_controls(ctx);
 
-        if !self.toasts.is_empty() {
-            ctx.request_repaint_after(TOAST_FRAME);
+        // A notification added by the actions above still needs its first
+        // frame. After that the view schedules just the two short fades.
+        if self.toasts.len() > shown_toasts {
+            ctx.request_repaint();
         }
         if let Some(wait) = self.next_accent_retry(Instant::now()) {
             ctx.request_repaint_after(wait);
@@ -17324,6 +17553,15 @@ mod tests {
             app.open(Page::Playlist("pl1".into()));
             draw(&ctx, &mut app, 0, vec![]);
             let tree = draw(&ctx, &mut app, 1, vec![]);
+            // Restrict the probe to a row in the playlist. Links in the
+            // listening column open the album and have no row to scroll.
+            let right = egui::containers::panel::PanelState::load(
+                &ctx,
+                crate::ui::root_panel_id("surco-playing"),
+            )
+            .expect("the listening column")
+            .outer_rect
+            .left();
             let control = tree
                 .nodes
                 .iter()
@@ -17332,7 +17570,8 @@ mod tests {
                     node.role() == role
                         && label.is_none_or(|label| node.label() == Some(label))
                         && rect.x0 > 300.0
-                        && rect.y0 > 300.0
+                        && rect.x1 <= f64::from(right)
+                        && rect.y0 > 340.0
                         && rect.y1 < 650.0
                 })
                 .map(|(_, rect)| egui::pos2(rect.x0 as f32 + 4.0, (rect.y0 + rect.y1) as f32 / 2.0))
@@ -17420,7 +17659,13 @@ mod tests {
                     .rect
                     .center()
             } else {
-                egui::pos2(1120.0, 100.0)
+                let panel = egui::containers::panel::PanelState::load(
+                    &ctx,
+                    crate::ui::root_panel_id("lyrics-panel"),
+                )
+                .expect("lyrics beside the playlist")
+                .outer_rect;
+                egui::pos2(panel.center().x, panel.top() + 100.0)
             };
             let press = |button, pressed| egui::Event::PointerButton {
                 pos: anchor,
@@ -18300,8 +18545,7 @@ mod tests {
         );
     }
 
-    /// Entering fullscreen never leaves both side panels open: the
-    /// queue wins when it is already showing, otherwise lyrics opens.
+    /// Entering fullscreen opens no side panel, and keeps an open queue.
     #[test]
     fn entering_fullscreen_keeps_a_single_panel() {
         let mut app = headless_app();
@@ -18319,10 +18563,9 @@ mod tests {
         app.show_lyrics_panel = false;
         app.apply(Action::SetLyricsFullscreen(true), &ctx);
         assert!(
-            app.show_lyrics_panel,
-            "without a queue, entering still opens lyrics"
+            !app.show_lyrics_panel && !app.show_queue_panel,
+            "nothing opens that would still be there after leaving"
         );
-        assert!(!app.show_queue_panel);
     }
 
     /// Narrowing the fullscreen queue column survives leaving fullscreen:
@@ -20820,7 +21063,7 @@ mod tests {
         for (left, expected) in [
             (Some(ordinary), vec![Fullscreen(false)]),
             (Some(maximized), vec![Fullscreen(false), Maximized(true)]),
-            (Some(full_screen), vec![Fullscreen(true)]),
+            (Some(full_screen), vec![Fullscreen(!LYRICS_OWN_FULLSCREEN)]),
             // Nothing remembered: only macOS keeps the restored state.
             (
                 None,
@@ -20858,6 +21101,55 @@ mod tests {
                 "{left:?}: the size was the builder's, before the window existed"
             );
             assert_eq!(app.session_lyrics_fullscreen_from, None);
+            app.backend.shutdown();
+        }
+    }
+
+    /// eframe may only make the window full screen after the first frame. It
+    /// still goes back to a window, and full-screen lyrics opened and closed
+    /// afterwards leave one too.
+    #[cfg(windows)]
+    #[test]
+    fn a_full_screen_left_behind_never_becomes_the_usual_window() {
+        use egui::ViewportCommand::{Fullscreen, Maximized};
+        for maximized in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = test_app("full-screen-left-behind");
+            app.session_lyrics_fullscreen_from = Some(crate::settings::WindowMode {
+                fullscreen: true,
+                maximized,
+            });
+            app.attach(&ctx);
+            crate::demo::populate(&mut app);
+            let frame = |app: &mut App, full: bool, large: bool| -> Vec<egui::ViewportCommand> {
+                let mut input = egui::RawInput::default();
+                let window = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+                (window.fullscreen, window.maximized) = (Some(full), Some(large));
+                let mut output = ctx.run_ui(input, |ui| app.frame_ui(ui));
+                output.textures_delta.clear();
+                output.viewport_output[&egui::ViewportId::ROOT]
+                    .commands
+                    .iter()
+                    .filter(|command| matches!(command, Fullscreen(_) | Maximized(_)))
+                    .cloned()
+                    .collect()
+            };
+            frame(&mut app, false, false);
+            let mut expected = vec![Fullscreen(false)];
+            if maximized {
+                expected.push(Maximized(true));
+            }
+            assert_eq!(frame(&mut app, true, false), expected);
+            assert!(frame(&mut app, false, maximized).is_empty());
+
+            // Even entered while the window still says it is full screen.
+            app.lyrics_fullscreen_restoring = None;
+            app.actions.push(Action::SetLyricsFullscreen(true));
+            app.apply_actions(&ctx);
+            assert_eq!(app.lyrics_fullscreen, Some(false));
+            frame(&mut app, true, false);
+            app.actions.push(Action::SetLyricsFullscreen(false));
+            assert!(frame(&mut app, true, false).contains(&Fullscreen(false)));
             app.backend.shutdown();
         }
     }
@@ -25275,8 +25567,11 @@ mod tests {
         app.devices_fetched_at = Some(Instant::now());
         assert!(
             app.next_pass()
-                .is_some_and(|due| due <= SOLOIST_DEVICE_RETRY)
+                .is_some_and(|due| due <= SOLOIST_DEVICE_FIRST_RETRY)
         );
+        app.soloist_status_at = Instant::now() - SOLOIST_DEVICE_FIRST;
+        assert_eq!(app.soloist_device_retry(), SOLOIST_DEVICE_RETRY);
+        app.soloist_status_at = Instant::now();
         app.devices_fetched_at = Some(Instant::now() - SOLOIST_DEVICE_RETRY * 2);
         assert_eq!(app.next_pass(), Some(Duration::ZERO));
         app.tick(&ctx);
@@ -25329,6 +25624,32 @@ mod tests {
             | ApiRequest::ShufflePlay { play, .. } => play,
             other => panic!("not a play: {other:?}"),
         }
+    }
+
+    /// Right after a start Soloist holds no song: Play starts the remembered
+    /// one at its place, instead of telling an empty player to go on.
+    #[test]
+    fn play_after_a_start_brings_the_remembered_song_back() {
+        let (_, mut app) = listening_on_soloist("soloist-first-play");
+        app.remote = None;
+        app.resume_track = Some("spotify:track:kept".into());
+        app.resume_context = Some("spotify:album:kept".into());
+        app.resume_position_ms = 61_000;
+        app.toggle_play();
+        let sent = app.backend.take_remote_play_requests();
+        assert_eq!(sent.len(), 1);
+        let play = sent_play(&sent[0]);
+        assert_eq!(play.context_uri.as_deref(), Some("spotify:album:kept"));
+        assert_eq!(play.offset_uri.as_deref(), Some("spotify:track:kept"));
+        assert_eq!(play.position_ms, 61_000);
+
+        // Pressed while Soloist is still on its way, it waits for it.
+        app.soloist_device_id = None;
+        app.soloist_status = crate::soloist::Status::Starting;
+        app.toggle_play();
+        assert!(app.backend.take_remote_play_requests().is_empty());
+        assert_eq!(app.queued_play.as_ref().unwrap().position_ms, 61_000);
+        app.backend.shutdown();
     }
 
     /// Soloist cannot load Liked Songs as a context (#1464): it gets the
@@ -25588,7 +25909,7 @@ mod tests {
         let toast = app.toasts.last().expect("a notice");
         assert_eq!(toast.kind, ToastKind::Error);
         assert!(
-            toast.message.contains("until Spotifast quits"),
+            toast.message.contains("until Latify quits"),
             "{}",
             toast.message
         );
@@ -25823,6 +26144,13 @@ mod tests {
             app.backend.take_transfer_requests();
             app.settings.soloist_quality = Some(5);
             app.soloist_prefs_changed = Some(Instant::now() - SOLOIST_PREFS_SETTLE);
+            let before = app.soloist_status.clone();
+            app.apply_soloist_prefs_when_due(&ctx);
+            // Spotify is told first, and its answer restarts the player.
+            assert_eq!(app.soloist_status, before);
+            app.apply_soloist_prefs_when_due(&ctx);
+            assert_eq!(app.soloist_status, before);
+            app.on_soloist(Update::PrefsKept(true));
             app.apply_soloist_prefs_when_due(&ctx);
             assert!(matches!(app.soloist_status, Status::Starting));
             app.on_soloist(Update::Status(Status::Ready {
@@ -25985,7 +26313,7 @@ mod tests {
     /// and gives way in a narrow window before it crowds Repeat.
     #[cfg(feature = "demo")]
     #[test]
-    fn the_listening_activity_button_never_crowds_the_transport() {
+    fn listening_activity_and_now_playing_never_crowd_the_transport() {
         let ctx = egui::Context::default();
         ctx.enable_accesskit();
         let mut app = test_app("friends-button-room");
@@ -26030,11 +26358,14 @@ mod tests {
             } else {
                 assert!(button_at.is_none(), "it stays once shown, gone at {width}");
             }
-            if let Some(friends) = button("Listening activity") {
+            let friends = button("Listening activity").expect("activity stays in the header");
+            assert!(friends.y1 <= f64::from(crate::theme::top_bar_height()));
+            assert!(friends.x1 <= f64::from(width));
+            if let Some(cover) = button("Now playing view") {
                 shown_at.get_or_insert(width);
-                assert!(friends.y0 > 700.0, "in the player bar at {width}");
-                assert!(friends.x1 <= lyrics.x0, "before Lyrics at {width}");
-                assert!(friends.x0 - repeat.x1 >= 10.0, "clear of Repeat at {width}");
+                assert!(cover.y0 > 700.0, "in the player bar at {width}");
+                assert!(cover.x1 <= lyrics.x0, "before Lyrics at {width}");
+                assert!(cover.x0 - repeat.x1 >= 10.0, "clear of Repeat at {width}");
             } else {
                 assert!(shown_at.is_none(), "it stays once shown, gone at {width}");
             }
@@ -29419,7 +29750,7 @@ mod tests {
         // Where the app follows the system's word on reaching the internet.
         app.follows_reachability = true;
         app.update = Some(crate::updates::Release {
-            version: "0.999.0".into(),
+            version: "1.999.0".into(),
             url: "https://example.invalid/release".into(),
             published_at: None,
         });
@@ -29526,7 +29857,7 @@ mod tests {
         app.settings.update_automatically = true;
         app.settings.check_for_updates = false;
         app.update = Some(crate::updates::Release {
-            version: "0.999.0".into(),
+            version: "1.999.0".into(),
             url: "https://example.invalid/release".into(),
             published_at: None,
         });
@@ -29729,14 +30060,16 @@ mod tests {
                 .get_mut(&egui::ViewportId::ROOT)
                 .unwrap()
                 .fullscreen = Some(was_fullscreen);
+            // Where nothing else makes it full screen, it was a window.
+            let back_to = was_fullscreen && !LYRICS_OWN_FULLSCREEN;
             let mut output = ctx.run_ui(input, |ui| {
                 app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
-                assert!(app.show_lyrics_panel);
-                assert_eq!(app.lyrics_fullscreen, Some(was_fullscreen));
+                assert!(!app.show_lyrics_panel);
+                assert_eq!(app.lyrics_fullscreen, Some(back_to));
                 app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
-                assert_eq!(app.lyrics_fullscreen, Some(was_fullscreen));
+                assert_eq!(app.lyrics_fullscreen, Some(back_to));
                 app.apply(Action::SetLyricsFullscreen(false), ui.ctx());
-                assert!(app.show_lyrics_panel);
+                assert!(!app.show_lyrics_panel);
                 assert_eq!(app.lyrics_fullscreen, None);
             });
             output.textures_delta.clear();
@@ -29751,7 +30084,7 @@ mod tests {
                     }
                 })
                 .collect();
-            assert_eq!(commands, vec![true, was_fullscreen]);
+            assert_eq!(commands, vec![true, back_to]);
         }
     }
 
@@ -30007,6 +30340,9 @@ mod tests {
         let mut app = headless_app();
         let ctx = egui::Context::default();
         let mut output = ctx.run_ui(Default::default(), |ui| {
+            app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
+            app.apply(Action::ToggleSurcoLyrics, ui.ctx());
+            assert!(!app.surco_stage && app.lyrics_fullscreen.is_none());
             app.apply(Action::SetLyricsFullscreen(true), ui.ctx());
             app.apply(Action::ToggleLyricsPanel, ui.ctx());
         });
@@ -30971,6 +31307,24 @@ mod tests {
         assert!(app.has_play_counts(album));
         assert_eq!(app.play_counts.get("spotify:track:t"), Some(&5));
 
+        // Who an artist is comes in the same answer, and outlives one that
+        // failed, but not the account.
+        let told = "spotify:artist:d";
+        let about = crate::surco_artist::ArtistAbout {
+            biography: "Una banda.".into(),
+            ..Default::default()
+        };
+        app.receive_play_counts(
+            told.into(),
+            0,
+            Ok(crate::session_reads::PageMetadata {
+                about: Some(about),
+                ..Default::default()
+            }),
+        );
+        app.receive_play_counts(told.into(), 0, Err("unavailable".into()));
+        assert_eq!(app.artist_about[told].biography, "Una banda.");
+
         // An answer with no counts shows no column.
         app.receive_play_counts("spotify:artist:b".into(), 0, Ok(Default::default()));
         assert!(!app.has_play_counts("spotify:artist:b"));
@@ -31473,7 +31827,7 @@ mod tests {
                 manual,
                 result: Ok(Some(crate::updates::Release {
                     version: "1.2.3".into(),
-                    url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+                    url: "https://github.com/fv-nks/latify/releases/tag/v1.2.3".into(),
                     published_at: None,
                 })),
             }]);
@@ -31494,7 +31848,7 @@ mod tests {
         let mut app = headless_app();
         app.update = Some(crate::updates::Release {
             version: "1.2.3".into(),
-            url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+            url: "https://github.com/fv-nks/latify/releases/tag/v1.2.3".into(),
             published_at: None,
         });
         app.update_download = DownloadState::Downloading {
@@ -31529,7 +31883,7 @@ mod tests {
         let mut app = headless_app();
         app.update = Some(crate::updates::Release {
             version: "1.2.3".into(),
-            url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+            url: "https://github.com/fv-nks/latify/releases/tag/v1.2.3".into(),
             published_at: None,
         });
         app.update_checking = true;
@@ -31542,7 +31896,7 @@ mod tests {
         assert_eq!(app.update, None);
         assert_eq!(
             app.toasts.last().map(|toast| toast.message.as_str()),
-            Some("Spotifast is up to date")
+            Some("Latify is up to date")
         );
 
         app.toasts.clear();
@@ -31754,7 +32108,7 @@ mod tests {
             manual: false,
             result: Ok(Some(crate::updates::Release {
                 version: "1.2.3".into(),
-                url: "https://github.com/crmne/spotifast/releases/tag/v1.2.3".into(),
+                url: "https://github.com/fv-nks/latify/releases/tag/v1.2.3".into(),
                 published_at: None,
             })),
         }]);
@@ -31765,7 +32119,7 @@ mod tests {
         );
         assert_eq!(
             app.toasts.last().map(|toast| toast.message.as_str()),
-            Some("Spotifast 1.2.3 is available")
+            Some("Latify 1.2.3 is available")
         );
     }
 
@@ -38181,7 +38535,7 @@ mod tests {
                 "unknown",
                 // Local playback is this computer, which Spotify has not
                 // named because it is not a remote device.
-                "Spotifast",
+                "Latify",
             ]
         );
         // No devices seen yet is an empty array, not an empty string, so a

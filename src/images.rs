@@ -28,7 +28,8 @@ use crate::http::Http;
 /// encoded bytes of covers still waiting to be painted. A card's cover is
 /// scaled to the 192 or so pixels it covers and holds about 200 KB, so a page
 /// of cards stays well inside it.
-const HELD_BYTES: usize = 64 * 1024 * 1024;
+// Enough for several shelves of high-DPI covers plus the playing artwork.
+const HELD_BYTES: usize = 32 * 1024 * 1024;
 const MAX_ART_BYTES: usize = 8 * 1024 * 1024;
 
 /// How long another copy of the same artwork goes on being painted without
@@ -121,6 +122,7 @@ enum Entry {
 /// was last painted.
 struct PaintedCopy {
     bytes: usize,
+    size: [u32; 2],
     painted: Instant,
 }
 
@@ -363,10 +365,24 @@ impl ArtLoader {
             uri.to_string(),
             PaintedCopy {
                 bytes: texture_bytes(width, height),
+                size: [width, height].map(|side| side as u32),
                 painted: now,
             },
         );
         true
+    }
+
+    /// The sides of the largest copy of `url`'s artwork on the GPU, for a
+    /// picture that came without its measures.
+    pub fn painted_size(&self, url: &str) -> Option<(u32, u32)> {
+        self.inner
+            .textures
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(url)?
+            .values()
+            .map(|copy| (copy.size[0], copy.size[1]))
+            .max()
     }
 
     /// Forgets which copies are on the GPU, for a new window whose egui
@@ -2722,6 +2738,7 @@ mod tests {
         let now = Instant::now();
         let copy = |ago: u64| PaintedCopy {
             bytes: 1,
+            size: [1, 1],
             painted: now - Duration::from_secs(ago),
         };
         let resized = "https://i.scdn.co/image/resized";
@@ -2770,8 +2787,15 @@ mod tests {
         let loader = artwork_test_loader(&runtime, dir.clone());
         let url = "https://i.scdn.co/image/window";
         let uri = scaled_uri(url, 64);
+        assert_eq!(loader.painted_size(url), None);
         assert!(loader.note_texture(url, &uri, 64, 64));
         assert!(!loader.note_texture(url, &uri, 64, 64));
+        assert!(loader.note_texture(url, &scaled_uri(url, 96), 64, 96));
+        assert_eq!(
+            loader.painted_size(url),
+            Some((64, 96)),
+            "the largest copy tells the shape"
+        );
         loader.forget_textures();
         assert!(!loader.has_copy(url));
         assert!(loader.note_texture(url, &uri, 64, 64));

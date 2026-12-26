@@ -15,7 +15,14 @@ use crate::{
 use egui::{Align, CornerRadius, Frame, Layout, Margin, Stroke, Vec2};
 use std::{borrow::Cow, time::Duration};
 
-const GUIDE_URL: &str = "https://spotifast.rocks/soloist/";
+/// How to connect, step by step.
+pub(super) fn guide(locale: crate::i18n::Locale) -> &'static str {
+    crate::i18n::say(
+        locale,
+        concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/connect.md"),
+        concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/docs/conectar.md"),
+    )
+}
 const KEY_URL: &str = "https://developer.spotify.com/dashboard/soloist";
 /// The card's width, as wide as the sign-in card with a little more to say.
 const CARD: f32 = 460.0;
@@ -357,7 +364,7 @@ fn guide_link(app: &mut App, ui: &mut egui::Ui) {
     )
     .clicked()
     {
-        app.actions.push(Action::OpenUrl(GUIDE_URL.into()));
+        app.actions.push(Action::OpenUrl(guide(app.locale).into()));
     }
 }
 
@@ -635,7 +642,7 @@ fn pairing_help(app: &mut App, ui: &mut egui::Ui) {
                 )
                 .clicked()
                 {
-                    app.actions.push(Action::OpenUrl(format!("{GUIDE_URL}#setup")));
+                    app.actions.push(Action::OpenUrl(guide(app.locale).into()));
                 }
             });
         });
@@ -854,7 +861,11 @@ pub(super) fn rows(app: &App) -> [RowText<'static>; ROWS] {
         ),
         RowText::new(
             gettext(locale, "Audio quality"),
-            gettext(locale, "Soloist restarts to apply a change."),
+            if app.soloist_prefs_kept == Some(false) {
+                crate::i18n::say(locale, NOT_KEPT[0], NOT_KEPT[1]).into()
+            } else {
+                gettext(locale, "Soloist restarts to apply a change.")
+            },
         )
         .when(enabled),
         RowText::new(
@@ -992,10 +1003,47 @@ pub(super) fn settings(
         )
         .clicked()
         {
-            app.actions.push(Action::OpenUrl(GUIDE_URL.into()));
+            app.actions.push(Action::OpenUrl(guide(app.locale).into()));
         }
         ui.add_space(10.0);
     }
+}
+
+/// What to do when Spotify did not take the quality from here.
+const NOT_KEPT: [&str; 2] = [
+    "Spotify did not take the change from Latify. In Spotify's app, with the music playing here, open Devices and choose this computer's quality.",
+    "Spotify no aceptó el cambio desde Latify. En la app de Spotify, con la música sonando aquí, abre Dispositivos y elige la calidad de este equipo.",
+];
+
+/// A short note and its reason when a song arrives below the quality chosen
+/// in Settings.
+pub(super) fn below_asked(
+    app: &App,
+    stream: &crate::soloist::quality::Stream,
+) -> Option<(&'static str, &'static str)> {
+    let asked = app.settings.soloist_quality;
+    if stream.short_of(asked) {
+        return Some((
+            crate::i18n::say(
+                app.locale,
+                "It arrives below the quality you asked for",
+                "Llega con menos calidad que la pedida",
+            ),
+            if app.soloist_prefs_kept == Some(false) {
+                crate::i18n::say(app.locale, NOT_KEPT[0], NOT_KEPT[1])
+            } else {
+                crate::i18n::say(
+                    app.locale,
+                    "It may have been opened before the quality changed: try the next one.",
+                    "Puede haberse abierto antes del cambio de calidad: prueba con la siguiente.",
+                )
+            },
+        ));
+    }
+    (asked == Some(5) && !stream.lossless()).then_some((
+        crate::i18n::say(app.locale, "The highest Spotify sends for this song", "Lo más alto que Spotify envía para esta canción"),
+        crate::i18n::say(app.locale, "You asked for lossless, but Spotify does not offer it for this song on your account. It will arrive on its own once it is available.", "Pediste sin pérdida, pero Spotify no la ofrece para esta canción en tu cuenta. Cuando esté disponible llegará sola."),
+    ))
 }
 
 fn quality_picker(app: &mut App, ui: &mut egui::Ui) {

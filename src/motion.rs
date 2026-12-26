@@ -42,7 +42,9 @@ impl Motion {
         }
         self.checked = Some(now);
         self.desktop = desktop_animations;
-        self.set(system_reduced(desktop_animations))
+        // The demo can show how it looks without touching the system.
+        let asked = cfg!(feature = "demo") && std::env::var_os("SURCO_STILL").is_some();
+        self.set(asked || system_reduced(desktop_animations))
     }
 
     /// Takes `reduced` as the preference, and answers whether it changed.

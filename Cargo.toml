@@ -1,12 +1,12 @@
 [package]
 name = "spotifast"
 default-run = "spotifast"
-version = "0.18.0"
+version = "1.0.0"
 edition = "2024"
 rust-version = "1.98"
 license = "MIT"
-description = "A native Spotify client"
-repository = "https://github.com/crmne/spotifast"
+description = "Latify, a native Spotify client with visuals that follow the music"
+repository = "https://github.com/fv-nks/latify"
 keywords = ["spotify", "music", "egui", "librespot", "player"]
 categories = ["multimedia::audio"]
 

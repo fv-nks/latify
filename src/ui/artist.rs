@@ -9,7 +9,7 @@ use crate::model::{Action, DiscographyFilter, Loadable, Page, RowContext};
 use crate::theme::{self, Icon};
 use crate::util;
 
-use super::collection::{Hero, HeroArt, hero, hero_images};
+use super::collection::{HERO_ART, Hero, HeroArt, hero, hero_images};
 use super::widgets::{self, TrackRow};
 
 /// Draws the artist page and keeps discography loading placeholders in place.
@@ -112,6 +112,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, id: &str) {
                 }
             }
             ui.add_space(20.0);
+
+            super::surco_artist::section(app, ui, &artist.uri, &artist.name);
 
             if let Some(upcoming) = app.artist_prereleases.get(&artist.uri).cloned()
                 && upcoming.is_upcoming(jiff::Timestamp::now().as_second())
@@ -445,8 +447,31 @@ fn upcoming_release(
 fn artist_hero(app: &mut App, ui: &mut egui::Ui, artist: &Artist, preview: Option<&Artist>) {
     let locale = app.locale;
     let byline = artist_byline(locale, artist, app.play_counts.get(&artist.uri).copied());
+    let words = byline
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join(" • ");
+    // The room the header below takes, whichever of the two is drawn.
+    let height =
+        12.0 + if ui.available_width() > 720.0 {
+            HERO_ART
+        } else {
+            160.0
+        } + 20.0;
+    if super::surco_artist::banner(app, ui, &artist.uri, &artist.name, &words, height) {
+        return;
+    }
+    let about = app.artist_about.get(&artist.uri).cloned();
+    // An artist the catalogue has no portrait of may still have photographs.
+    let portrait = match &about {
+        Some(about) if artist.images.is_empty() => {
+            about.photos.last().map(Vec::as_slice).unwrap_or_default()
+        }
+        _ => &artist.images,
+    };
     let images = hero_images(
-        &artist.images,
+        portrait,
         preview.map(|artist| artist.images.as_slice()),
         false,
         HeroArt::of(app),
@@ -486,7 +511,7 @@ fn artist_byline(
                 "{count} monthly listeners",
                 u32::try_from(listeners).unwrap_or(u32::MAX),
             )
-            .replace("{count}", &util::format_count(listeners)),
+            .replace("{count}", &util::format_count(locale, listeners)),
             None,
         ));
     }
@@ -499,7 +524,7 @@ fn artist_byline(
                 "{count} followers",
                 u32::try_from(followers.total).unwrap_or(u32::MAX),
             )
-            .replace("{count}", &util::format_count(followers.total)),
+            .replace("{count}", &util::format_count(locale, followers.total)),
             None,
         ));
     }

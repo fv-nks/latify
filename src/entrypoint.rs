@@ -1,4 +1,4 @@
-use spotifast::{app, backend, paths, settings, single_instance, util};
+use spotifast::{app, backend, paths, settings, single_instance};
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use fastframe_shell::window::Geometry;
@@ -273,7 +273,7 @@ fn run_control(control: Control) -> i32 {
             }
         }
         Err(error) => {
-            eprintln!("Spotifast is not running or does not support remote control: {error}");
+            eprintln!("Latify is not running or does not support remote control: {error}");
             return 1;
         }
     };
@@ -352,6 +352,7 @@ fn format_devices(snapshot: &str) -> String {
 }
 
 pub(crate) fn run() -> eframe::Result<()> {
+    spotifast::surco_start::begin();
     // First of all: `--apply-update <job>` makes this process the update
     // helper, which installs and exits; otherwise the receipt and error an
     // update relaunch carries are taken out of the arguments.
@@ -452,7 +453,7 @@ pub(crate) fn run() -> eframe::Result<()> {
         None => paths::AppDirs::discover(),
     };
     let dirs = folders.dirs.clone();
-    let window_file = folders.window_file();
+    let window_file = folders.window_file().map(|p| p.with_file_name("surco.ron"));
     let dirs_ready = dirs.ensure();
     // Launched from a desktop, stderr goes nowhere; keep the run's log where
     // a bug report can find it, and a line per panic in the panic log (with
@@ -484,7 +485,26 @@ pub(crate) fn run() -> eframe::Result<()> {
     {
         log::warn!("unable to set the Dock icon: {error}");
     }
-    let mut settings = settings::Settings::load(&dirs.settings_file());
+    // One portable profile for the Spotify account and paired device, but
+    // distinct presentation preferences. Never duplicate a grant or a key.
+    let new_profile = !dirs.settings_file().exists();
+    let mut settings = if !new_profile {
+        settings::Settings::load(&dirs.settings_file())
+    } else {
+        let mut prefs = settings::Settings::load(&dirs.config.join("settings.json"));
+        prefs.soloist_quality = Some(5);
+        prefs.bitrate = 320;
+        prefs.theme = settings::ThemeChoice::Dark;
+        prefs.custom_theme = None;
+        prefs.custom_theme_cache = None;
+        prefs.sidebar_width = 320.0;
+        prefs.queue_width = 338.0;
+        prefs.art_expanded = false;
+        prefs.custom_titlebar = true;
+        prefs
+    };
+    // Latify only tells of a new version: its releases are not signed.
+    settings.update_automatically = false;
     // An update an earlier run downloaded installs now, before anything
     // opens, when it installs on its own. The helper relaunches the new
     // version with this launch's link and options; it shows the window,
@@ -553,6 +573,9 @@ pub(crate) fn run() -> eframe::Result<()> {
     #[allow(unused_mut)]
     let mut app = app::App::new(&waker, dirs, settings, options);
     if guarded {
+        if new_profile {
+            app.mark_settings_dirty();
+        }
         app.remember_newest_run();
         app.enable_desktop_themes();
     }
@@ -604,6 +627,7 @@ pub(crate) fn run() -> eframe::Result<()> {
     let shot = cli.demo_shot.clone().map(|path| Shot {
         path,
         due: std::time::Instant::now() + std::time::Duration::from_millis(cli.demo_shot_delay),
+        trace: spotifast::surco_trace::Trace::from_env(),
         frame: None,
     });
     #[cfg(feature = "demo")]
@@ -725,24 +749,34 @@ pub(crate) fn run() -> eframe::Result<()> {
                     spotifast::window::skip_x11_taskbar(handle.as_raw());
                 }
             }
+            spotifast::surco_start::reached("the window exists");
             app.attach(&cc.egui_ctx);
             #[cfg(windows)]
-            let thumbbar = {
+            let window = {
                 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+                match cc.window_handle().map(|handle| handle.as_raw()) {
+                    Ok(RawWindowHandle::Win32(window)) => Some(window.hwnd.get()),
+                    _ => None,
+                }
+            };
+            #[cfg(windows)]
+            let thumbbar = {
                 let mut toolbar = spotifast::thumbbar::ThumbBar::new();
-                if thumbbar_enabled
-                    && let Ok(handle) = cc.window_handle()
-                    && let RawWindowHandle::Win32(window) = handle.as_raw()
-                {
+                if thumbbar_enabled && let Some(window) = window {
                     let wake = creator_waker.clone();
                     // The shell and toolbar share this window's thread
                     // and lifetime; the toolbar is detached on shell
                     // drop.
-                    unsafe { toolbar.attach(window.hwnd.get(), move || wake.wake()) };
+                    unsafe { toolbar.attach(window, move || wake.wake()) };
                 }
                 toolbar
             };
             Ok(Box::new(Shell {
+                wheel: Default::default(),
+                #[cfg(windows)]
+                pacer: own_pace().then(Default::default),
+                #[cfg(windows)]
+                window,
                 app,
                 recovery_checked: false,
                 #[cfg(windows)]
@@ -755,7 +789,7 @@ pub(crate) fn run() -> eframe::Result<()> {
                 screen_asked: None,
             }))
         }));
-        fastframe_graphics::Graphics::new("Spotifast")
+        fastframe_graphics::Graphics::new("Latify")
             .help(spotifast::window::DOWNLOAD_PAGE)
             .dialog(move |trouble| spotifast::window::no_window_dialog(locale, trouble))
             .run_native(
@@ -897,7 +931,11 @@ fn native_options(
     #[cfg(target_os = "linux")]
     let app_id = desktop_entry();
     #[cfg(not(target_os = "linux"))]
-    let app_id = "spotifast";
+    let app_id = if paths::earlier_copy() {
+        "spotifast"
+    } else {
+        "latify"
+    };
     let icon = if cfg!(target_os = "macos") {
         // macOS takes the dock icon from the bundle's .icns, which is the
         // 1024px drawing with the platform's rounding. Setting a window
@@ -907,7 +945,7 @@ fn native_options(
         app_icon()
     };
     let viewport = egui::ViewportBuilder::default()
-        .with_title("Spotifast")
+        .with_title("Latify")
         .with_app_id(app_id)
         .with_taskbar(true)
         .with_icon(icon);
@@ -968,8 +1006,21 @@ fn native_options(
         viewport,
         persist_window,
         persistence_path,
+        glow_options: eframe::egui_glow::GlowConfiguration {
+            vsync: !own_pace(),
+            ..Default::default()
+        },
         ..Default::default()
     }
+}
+
+/// Whether Surco times its own frames instead of eframe (see `surco_pace`).
+fn own_pace() -> bool {
+    #[cfg(feature = "demo")]
+    if std::env::var("SURCO_PACE").is_ok_and(|pace| pace == "eframe") {
+        return false;
+    }
+    cfg!(windows)
 }
 
 /// Points the main window at `window_file`, which a portable copy keeps in
@@ -1062,7 +1113,7 @@ mod native_window_tests {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            assert_eq!(main.viewport.app_id.as_deref(), Some("spotifast"));
+            assert_eq!(main.viewport.app_id.as_deref(), Some("latify"));
             assert_eq!(mini.viewport.app_id, main.viewport.app_id);
             assert_eq!(main.persistence_path, None);
         }
@@ -1165,15 +1216,17 @@ mod native_window_tests {
         assert_eq!(options.viewport.title_shown, Some(false));
     }
 
-    /// Both windows ask for vsync: AppKit resize animations need it, and on
+    /// Both windows ask for vsync, except on Windows, where Latify times the
+    /// frames itself (`surco_pace`): AppKit resize animations need it, and on
     /// Wayland eframe paces frames by the compositor's frame callbacks
     /// instead of waiting in the swap, so a hidden window cannot block (#266).
     #[test]
     fn windows_wait_for_vsync() {
-        assert!(
+        assert_eq!(
             native_options(false, None, None, Geometry::default())
                 .glow_options
-                .vsync
+                .vsync,
+            !cfg!(windows)
         );
         let mini = MiniWindow {
             size: egui::vec2(550.0, 232.0),
@@ -1182,10 +1235,11 @@ mod native_window_tests {
             taskbar: true,
             storage_path: "cache/winamp.ron".into(),
         };
-        assert!(
+        assert_eq!(
             native_options(false, Some(mini), None, Geometry::default())
                 .glow_options
-                .vsync
+                .vsync,
+            !cfg!(windows)
         );
     }
 
@@ -1337,6 +1391,11 @@ mod native_window_tests {
 /// The eframe adapter around the long-lived [`app::App`]: delegates frames
 /// and, when the window goes away, hands the state back for the next window.
 struct Shell {
+    wheel: spotifast::surco_scroll::Wheel,
+    #[cfg(windows)]
+    pacer: Option<spotifast::surco_pace::Pacer>,
+    #[cfg(windows)]
+    window: Option<isize>,
     app: fastframe_shell::Held<app::App>,
     /// Whether this window's first frame checked that a monitor shows it.
     recovery_checked: bool,
@@ -1405,6 +1464,11 @@ impl Shell {
     fn draw(&mut self, ui: &mut egui::Ui) {
         let app = &mut *self.app;
         app.frame_ui(ui);
+        #[cfg(feature = "demo")]
+        if let Some(trace) = self.shot.as_mut().and_then(|s| s.trace.as_mut()) {
+            let key = egui::Id::unique(("page-scrolled", app.page().encode()));
+            trace.end(ui.ctx().data(|d| d.get_temp::<f32>(key)));
+        }
         if let Some(receipt) = app.update_receipt.take() {
             std::thread::spawn(move || {
                 if let Err(error) = receipt.acknowledge() {
@@ -1477,6 +1541,8 @@ impl DemoDrag {
 struct Shot {
     path: std::path::PathBuf,
     due: std::time::Instant,
+    /// Scripted input and frame timing, when the environment asks for it.
+    trace: Option<spotifast::surco_trace::Trace>,
     /// Where egui hands over the frame once the shot has been asked for.
     frame: Option<std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>>>,
 }
@@ -1490,9 +1556,19 @@ impl Shell {
 
         // Nothing here is driven by user input, so the frames have to be
         // asked for: art still has to load and the request has to be issued.
-        ctx.request_repaint();
+        if let Some(trace) = shot.trace.as_mut() {
+            trace.repaint(ctx);
+            if trace.skip_due() {
+                self.app.actions.push(spotifast::model::Action::Next);
+            }
+        } else {
+            ctx.request_repaint();
+        }
 
         if shot.frame.is_none() && std::time::Instant::now() >= shot.due {
+            if let Some(trace) = shot.trace.take() {
+                let _ = std::fs::write(shot.path.with_extension("trace.csv"), trace.csv());
+            }
             let frame: std::sync::Arc<std::sync::Mutex<Option<std::sync::Arc<egui::ColorImage>>>> =
                 std::sync::Arc::default();
             let delivered = std::sync::Arc::clone(&frame);
@@ -1528,6 +1604,9 @@ impl Shell {
     }
 }
 
+/// A frame that takes longer than this, in seconds, is told in the log.
+const SLOW_FRAME: f32 = 0.25;
+
 impl eframe::App for Shell {
     /// egui's memory stays out of every profile: its options carry a zoom,
     /// which would be restored over the app's own (settings.zoom) and would
@@ -1536,8 +1615,25 @@ impl eframe::App for Shell {
         false
     }
 
-    #[cfg(feature = "demo")]
-    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        #[cfg(windows)]
+        if let Some(pacer) = self.pacer.as_mut() {
+            if raw_input.viewport().fullscreen == Some(true)
+                && let Some(window) = self.window
+            {
+                spotifast::surco_pace::stay_composed(window);
+            }
+            let waited = pacer.wait(self.app.screen_hz);
+            // The frame starts now, not when eframe read the clock.
+            if let Some(time) = raw_input.time.as_mut() {
+                *time += waited.as_secs_f64();
+            }
+            #[cfg(feature = "demo")]
+            if let Some(trace) = self.shot.as_mut().and_then(|s| s.trace.as_mut()) {
+                trace.waited(waited);
+            }
+        }
+        #[cfg(feature = "demo")]
         if let Some(drag) = self.drag.as_mut() {
             // The script owns the pointer: drop whatever the real one did.
             raw_input.events.retain(|event| {
@@ -1550,6 +1646,20 @@ impl eframe::App for Shell {
             });
             raw_input.events.extend(drag.events());
         }
+        #[cfg(feature = "demo")]
+        if let Some(trace) = self.shot.as_mut().and_then(|s| s.trace.as_mut()) {
+            trace.input(ctx, raw_input);
+            if trace.baseline {
+                return;
+            }
+        }
+        self.wheel.filter(
+            ctx,
+            raw_input,
+            self.app.screen_hz,
+            self.app.motion.reduced() || self.app.settings.winamp_window,
+            self.app.settings.surco_wheel,
+        );
     }
 
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
@@ -1559,10 +1669,19 @@ impl eframe::App for Shell {
         self.stalls = stalls;
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        // What the stall watch does not see: a card kept busy by one frame.
+        if let Some(took) = frame.info().cpu_usage.filter(|took| *took > SLOW_FRAME) {
+            log::warn!("The last frame took {:.0} ms to draw", took * 1000.0);
+        }
+        #[cfg(feature = "demo")]
+        if let Some(trace) = self.shot.as_mut().and_then(|s| s.trace.as_mut()) {
+            trace.begin(frame.info().cpu_usage);
+        }
         let mut stalls = std::mem::take(&mut self.stalls);
         stalls.ui(|| self.draw(ui));
         self.stalls = stalls;
+        spotifast::surco_start::reached("the first picture is drawn");
     }
 
     /// The mini player's window is see-through where the skin leaves it
@@ -1595,7 +1714,7 @@ impl Drop for Shell {
 fn app_icon() -> egui::IconData {
     const SIZE: usize = 128;
     egui::IconData {
-        rgba: util::app_icon_rgba(SIZE),
+        rgba: include_bytes!("../packaging/windows/surco.rgba").to_vec(),
         width: SIZE as u32,
         height: SIZE as u32,
     }

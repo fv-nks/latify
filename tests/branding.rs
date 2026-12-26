@@ -35,22 +35,15 @@ fn the_command_reports_its_name_and_passes_the_update_version_check() {
             .unwrap()
             .contains("Usage: spotifast")
     );
-    assert_eq!(spotifast::updates::CONFIG.slug, "spotifast");
+    assert_eq!(spotifast::updates::CONFIG.slug, "latify");
 }
 
-/// The app's name before the rename is gone from everything but the past
-/// release notes and the two old guide addresses that still redirect.
+/// The app's name before the rename is gone from everything.
 /// Spelled in two halves so this file does not match itself.
 #[test]
 fn no_file_carries_the_old_name() {
     let old = ["fast", "potify"].concat();
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let allowed = [
-        root.join("packaging/release-notes"),
-        // Old guide URLs still redirect, so links from elsewhere keep working.
-        root.join("docs/_guide/using-spotifast.md"),
-        root.join("docs/_guide/what-is-spotifast.md"),
-    ];
     let skipped = [
         "target",
         "_site",
@@ -68,7 +61,7 @@ fn no_file_carries_the_old_name() {
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
-            if allowed.contains(&path) || skipped.contains(&name.as_str()) {
+            if skipped.contains(&name.as_str()) {
                 continue;
             }
             if path.is_dir() {
@@ -110,7 +103,7 @@ fn existing_preferences_and_custom_connect_names_survive_a_save() {
         saved.save(&path);
         assert_eq!(Settings::load(&path), saved);
     }
-    assert_eq!(Settings::default().device_name, "Spotifast");
+    assert_eq!(Settings::default().device_name, "Latify");
 }
 
 #[cfg(target_os = "linux")]

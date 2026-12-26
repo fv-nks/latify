@@ -32,8 +32,11 @@ use std::sync::Mutex;
 /// The version this build is.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The project's own page.
+pub const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+
 /// Where the release files are.
-const DOWNLOADS: &str = "https://github.com/crmne/spotifast/releases/download";
+const DOWNLOADS: &str = concat!(env!("CARGO_PKG_REPOSITORY"), "/releases/download");
 
 type UpdaterCache = Mutex<Option<(crate::settings::ProxyConfig, Updater)>>;
 static UPDATER: UpdaterCache = Mutex::new(None);
@@ -52,9 +55,9 @@ pub const CONFIG: UpdateConfig = UpdateConfig {
     // next one.
     appimage: true,
     ..UpdateConfig::new(
-        "crmne/spotifast",
-        "Spotifast",
-        "spotifast",
+        "fv-nks/latify",
+        "Latify",
+        "latify",
         env!("CARGO_PKG_VERSION"),
     )
 };
@@ -209,15 +212,17 @@ impl Route {
     }
 }
 
-/// Whether this copy can install `release`. Only a release whose
-/// `checksums.txt` verifies with the key compiled in, and lists a download
-/// of that version for this computer, is announced at all: a failure here
-/// is the check's failure.
-pub fn support(updater: &Updater, release: &Release) -> anyhow::Result<Support> {
-    let verified = updater.verify(release)?;
-    Ok(updater
-        .installable(&verified)
-        .map_err(|reason| notice(updater, &reason, &release.version)))
+/// What a copy says about a release: Latify's own are not signed, so no copy
+/// replaces itself with one. The person downloads it from the project's page.
+pub const BY_HAND: [&str; 2] = [
+    "Download the new version and run it. Your account and settings are kept.",
+    "Descarga la versión nueva y ábrela. Tu cuenta y tus ajustes se conservan.",
+];
+
+/// Whether this copy can install `release`: never, see [`BY_HAND`].
+pub fn support(_: &Updater, release: &Release) -> anyhow::Result<Support> {
+    log::info!("update {} available", release.version);
+    Ok(Err(Notice::failed(BY_HAND[0])))
 }
 
 /// The notice for a copy that can't install `version`, for `reason`.
@@ -427,6 +432,22 @@ mod tests {
         assert_eq!(CONFIG.current_version, env!("CARGO_PKG_VERSION"));
     }
 
+    /// Latify's releases are not signed, and an update from Spotifast would
+    /// put Spotifast in its place.
+    #[test]
+    fn a_new_version_is_announced_but_never_installed() {
+        assert_eq!(CONFIG.repository, "fv-nks/latify");
+        let updater = updater(&crate::settings::ProxyConfig::default()).unwrap();
+        let release = Release {
+            version: "99.0.0".into(),
+            url: format!("{REPOSITORY}/releases/tag/v99.0.0"),
+            published_at: None,
+        };
+        let notice = support(&updater, &release).unwrap().unwrap_err();
+        assert_eq!(notice.reason, BY_HAND[0]);
+        assert!(notice.route.is_none());
+    }
+
     #[test]
     fn updates_require_the_release_signing_key() {
         assert!(
@@ -567,7 +588,7 @@ mod tests {
                     saved
                 ),
                 Some(Route::Rpm {
-                    command: "sudo dnf install https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast-0.18.0-1.aarch64.rpm".into()
+                    command: "sudo dnf install https://github.com/fv-nks/latify/releases/download/v0.18.0/spotifast-0.18.0-1.aarch64.rpm".into()
                 }),
                 "{vendor:?}"
             );
@@ -591,7 +612,7 @@ mod tests {
             deb,
             Route::Deb {
                 download:
-                    "https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast_0.18.0_arm64.deb"
+                    "https://github.com/fv-nks/latify/releases/download/v0.18.0/spotifast_0.18.0_arm64.deb"
                         .into(),
                 command: "sudo apt install ~/Downloads/spotifast_0.18.0_arm64.deb".into(),
             }
@@ -607,7 +628,7 @@ mod tests {
         assert_eq!(
             flatpak.download(),
             Some(
-                "https://github.com/crmne/spotifast/releases/download/v0.18.0/spotifast-v0.18.0-x86_64.flatpak"
+                "https://github.com/fv-nks/latify/releases/download/v0.18.0/spotifast-v0.18.0-x86_64.flatpak"
             )
         );
         assert_eq!(

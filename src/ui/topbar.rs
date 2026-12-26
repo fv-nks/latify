@@ -198,12 +198,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
     let width = ui.available_width();
-    let mut window_controls = super::window_controls_reservation(
-        ui.ctx(),
-        app.show_queue_panel || app.show_friends_panel,
-        app.show_lyrics_panel,
-        width,
-    );
+    let mut window_controls = super::window_controls_reservation(ui.ctx(), false, false, width);
     if !app.settings.sidebar_visible {
         window_controls.topbar_top = window_controls
             .topbar_top
@@ -224,11 +219,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
     // Balance the visible Windows header, including the gap below the
     // control row.
-    let top_padding = if cfg!(windows) && fastframe_titlebar::enabled() {
-        4.0
-    } else {
-        0.0
-    };
+    let top_padding = 0.0;
     ui.add_space(window_controls.topbar_top + top_padding);
     ui.allocate_ui_with_layout(
         vec2(width, content_height - top_padding),
@@ -253,10 +244,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
                 ui.add_space(2.0);
             }
-            if !app.settings.sidebar_visible
-                && nav_button(ui, &palette, Icon::House, true, &gettext(locale, "Home")).clicked()
-            {
-                app.actions.push(Action::Open(Page::Home));
+            if width > 980.0 {
+                let (disc, logo) = ui.allocate_exact_size(Vec2::splat(32.0), Sense::click());
+                let wide = if logo.hovered() { 32.0 } else { 30.0 };
+                theme::logo(ui, disc.center(), wide);
+                logo.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Latify"));
+                if logo
+                    .on_hover_text(crate::i18n::say(
+                        app.locale,
+                        "Latify · Home",
+                        "Latify · Inicio",
+                    ))
+                    .clicked()
+                {
+                    app.actions.push(Action::Open(Page::Home));
+                }
+                ui.add_space(6.0);
             }
             if nav_button(
                 ui,
@@ -328,7 +331,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     + badge_width(update_galley.as_ref(), UPDATE_BADGE_PADDING, labels)
             };
             let controls = RIGHT_CONTROLS_WIDTH
-                - if !app.visualizers_available() {
+                - if !cfg!(feature = "milkdrop") || !app.visualizers_available() {
                     ICON_BUTTON_SIZE + ITEM_SPACING
                 } else {
                     0.0
@@ -344,14 +347,88 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     0.0
                 };
 
-            let search_room = (ui.available_width() - window_controls.topbar_width).max(0.0);
+            let home_size = if width > 880.0 { 46.0 } else { 36.0 };
+            let colour_picker = width >= 1040.0;
+            let picker_space = if colour_picker {
+                ICON_BUTTON_SIZE + ITEM_SPACING
+            } else {
+                0.0
+            };
+            let search_room = (ui.available_width()
+                - picker_space
+                - window_controls.topbar_width
+                - home_size
+                - ITEM_SPACING
+                - ICON_BUTTON_SIZE
+                - ITEM_SPACING)
+                .max(0.0);
             // What sits before the field: the page padding, the navigation
             // buttons, and any window buttons. The panels beside the page
             // keep room for it (`least_width`).
-            let lead = width - ui.available_width() + window_controls.topbar_width;
+            let lead = LEAD_GUESS;
             ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
-            let fit = topbar_fit(search_room, controls, badges(true), badges(false));
+            // A long device name should never push Home and Search to the
+            // left. Keep the full name on hover and in the listening column.
+            let mut fit = topbar_fit(search_room, controls, badges(true), badges(false));
+            let preferred = ((width - fit.search - home_size - ITEM_SPACING) * 0.5
+                - (width - ui.available_width()))
+            .max(0.0);
+            if fit.labels && search_room - controls - badges(true) - fit.search < preferred + 10.0 {
+                fit = topbar_fit(search_room, controls, badges(false), badges(false));
+                fit.labels = false;
+            }
             let search_width = fit.search;
+            let slack = search_room - controls - badges(fit.labels) - search_width;
+            let center = (width - search_width - home_size - ITEM_SPACING) * 0.5;
+            ui.add_space((center - (width - ui.available_width())).clamp(0.0, slack.max(0.0)));
+            let (home_rect, home) = ui.allocate_exact_size(Vec2::splat(home_size), Sense::click());
+            let active = matches!(app.page(), Page::Home);
+            home.widget_info(|| {
+                egui::WidgetInfo::selected(
+                    egui::Role::Button,
+                    true,
+                    active,
+                    gettext(locale, "Home"),
+                )
+            });
+            let t = if app.motion.reduced() {
+                0.0
+            } else {
+                ui.ctx()
+                    .animate_bool_with_time(home.id, home.hovered(), 0.12)
+            };
+            ui.painter().circle_filled(
+                home_rect.center(),
+                home_size * 0.5 + t,
+                if home.hovered() {
+                    palette.surface_hover
+                } else {
+                    palette.surface
+                },
+            );
+            theme::paint_icon(
+                ui,
+                if active {
+                    Icon::HomeFilled
+                } else {
+                    Icon::House
+                },
+                home_rect,
+                23.0 + t,
+                if active || home.hovered() {
+                    palette.text
+                } else {
+                    palette.secondary
+                },
+            );
+            theme::focus_ring(ui, &home);
+            if home
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(gettext(locale, "Home"))
+                .clicked()
+            {
+                app.actions.push(Action::Open(Page::Home));
+            }
             let id = egui::Id::unique("global-search");
             let before = app.search.query.clone();
             if app.search.focus_requested {
@@ -562,6 +639,43 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(4.0);
                 if theme::icon_button(
                     ui,
+                    Icon::Users,
+                    21.0,
+                    if app.show_friends_panel {
+                        palette.accent
+                    } else {
+                        palette.secondary
+                    },
+                    palette.text,
+                    &gettext(locale, "Listening activity"),
+                )
+                .clicked()
+                {
+                    app.actions.push(Action::ToggleFriendsPanel);
+                }
+                if colour_picker {
+                    let picker = theme::icon_button(
+                        ui,
+                        Icon::Swatch,
+                        ICON_BUTTON_ICON,
+                        palette.secondary,
+                        palette.text,
+                        crate::i18n::say(app.locale, "Change the background", "Cambiar el fondo"),
+                    );
+                    fastframe_ui::Menu::new()
+                        .min_width(298.0)
+                        .max_width(298.0)
+                        .placement(fastframe_ui::PopoverPlacement::BottomEnd)
+                        .close_on_click_outside(true)
+                        .show(&picker, |menu| {
+                            let ui = menu.ui();
+                            egui::Frame::new()
+                                .inner_margin(10)
+                                .show(ui, |ui| super::surco::colours(app, ui));
+                        });
+                }
+                if theme::icon_button(
+                    ui,
                     Icon::Settings,
                     ICON_BUTTON_ICON,
                     palette.secondary,
@@ -572,7 +686,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.actions.push(Action::Open(Page::Settings));
                 }
-                if app.visualizers_available()
+                if cfg!(feature = "milkdrop")
+                    && app.visualizers_available()
                     && theme::icon_button(
                         ui,
                         Icon::AudioLines,

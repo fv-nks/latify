@@ -221,7 +221,7 @@ fn slider_value_style(style: &mut egui::Style, palette: &Palette) {
 /// A settings slider with its value box beside it, where egui's own slider
 /// would put it. The two are drawn apart so each keeps its own rounding;
 /// `slider` and `value` set up each part for `number` over `range`.
-fn setting_slider<N: egui::emath::Numeric>(
+pub(super) fn setting_slider<N: egui::emath::Numeric>(
     ui: &mut egui::Ui,
     palette: &Palette,
     number: &mut N,
@@ -245,6 +245,13 @@ fn setting_slider<N: egui::emath::Numeric>(
         moved | typed
     })
     .inner
+}
+
+/// Shows only what matches `text`, for a button that lands on one section.
+pub(crate) fn search_for(ctx: &egui::Context, text: &str) {
+    ctx.data_mut(|data| {
+        data.insert_temp(egui::Id::unique(SETTINGS_FILTER_ID), text.to_owned());
+    });
 }
 
 /// Forget the search text, so a flow that lands on a specific row (like
@@ -684,9 +691,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if theme::pill_button(ui, &palette, &gettext(locale, "Setup guide"), false)
                     .clicked()
                 {
-                    app.actions.push(Action::OpenUrl(
-                        "https://spotifast.rocks/getting-started/#make-a-spotify-app".into(),
-                    ));
+                    app.actions
+                        .push(Action::OpenUrl(crate::ui::soloist::guide(locale).into()));
                 }
             });
             if in_use {
@@ -1325,9 +1331,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for index in [8, 9, 10] {
         appearance_rows[index].available &= visualizers;
     }
-    if section_matches(&needle, &appearance, &appearance_rows) {
+    let background = RowText::new(
+        crate::i18n::say(locale, "Latify background", "Fondo de Latify"),
+        crate::i18n::say(
+            locale,
+            "Background colour, palette and contrast",
+            "Color del fondo, paleta y contraste",
+        ),
+    )
+    .matches(&needle, &appearance);
+    if background || section_matches(&needle, &appearance, &appearance_rows) {
         any_visible = true;
         section(ui, &palette, &appearance, |ui| {
+            if background {
+                super::surco::colours(app, ui);
+                ui.add_space(16.0);
+            }
             // Wide enough for the theme's two buttons side by side.
             let theme_buttons_width = theme::soft_button_width(ui, &theme_guide)
                 + theme::soft_button_width(ui, &themes_folder)
@@ -1660,6 +1679,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         });
     }
+    if RowText::new(
+        crate::i18n::say(
+            locale,
+            "Full-screen designs",
+            "Diseños de la pantalla completa",
+        ),
+        crate::i18n::say(
+            locale,
+            "Time, transition, reaction to the music and preview",
+            "Tiempo, transición, reacción a la música y vista previa",
+        ),
+    )
+    .matches(&needle, crate::i18n::say(locale, "Visuals", "Visuales"))
+    {
+        any_visible = true;
+        section(
+            ui,
+            &palette,
+            crate::i18n::say(locale, "Visuals", "Visuales"),
+            |ui| {
+                super::visuals::settings(app, ui);
+            },
+        );
+    }
 
     let proxy = gettext(locale, "Proxy");
     let proxy_rows = [RowText::new(
@@ -1903,7 +1946,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         .collect();
                     let mut cards = vec![Card {
                         key: BUILT_IN,
-                        label: "Spotifast",
+                        label: crate::i18n::NAME,
                     }];
                     cards.extend(kept.iter().map(|index| Card {
                         key: &choices[*index].name,
@@ -2446,23 +2489,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 
     let updates = gettext(locale, "Updates");
     let update_checks = gettext(locale, "Automatic update checks");
-    let update_automatically_label = gettext(locale, "Update automatically");
-    let update_rows = [
-        RowText::new(
-            update_checks.clone(),
-            gettext(
-                locale,
-                "Checks GitHub once a day. No personal data is sent.",
-            ),
+    let update_rows = [RowText::new(
+        update_checks.clone(),
+        crate::i18n::say(
+            locale,
+            "Checks GitHub once a day and tells you. It installs nothing on its own.",
+            "Revisa GitHub una vez al día y te avisa. No instala nada por su cuenta.",
         ),
-        RowText::new(
-            update_automatically_label.clone(),
-            gettext(
-                locale,
-                "Downloads new releases in the background and installs them the next time Spotifast starts.",
-            ),
-        ),
-    ];
+    )];
     if section_matches(&needle, &updates, &update_rows) {
         any_visible = true;
         section(ui, &palette, &updates, |ui| {
@@ -2472,18 +2506,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     &palette,
                     &update_checks,
                     &mut app.settings.check_for_updates,
-                )
-                .changed()
-                {
-                    changed = true;
-                }
-            });
-            filtered_row(ui, &palette, &needle, &updates, &update_rows[1], |ui| {
-                if widgets::switch(
-                    ui,
-                    &palette,
-                    &update_automatically_label,
-                    &mut app.settings.update_automatically,
                 )
                 .changed()
                 {
@@ -2505,7 +2527,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let source_code = gettext(locale, "Source code");
     let about_rows = [
         RowText::new(
-            format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
+            format!(
+                "Latify {} · {} Spotifast 0.18.0",
+                env!("CARGO_PKG_VERSION"),
+                crate::i18n::say(locale, "based on", "basado en")
+            ),
             built_with.clone(),
         ),
         RowText::new(
@@ -2522,7 +2548,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 ui.vertical(|ui| {
                     theme::text(
                         ui,
-                        format!("Spotifast {}", env!("CARGO_PKG_VERSION")),
+                        format!(
+                            "Latify {} · {} Spotifast 0.18.0",
+                            env!("CARGO_PKG_VERSION"),
+                            crate::i18n::say(locale, "based on", "basado en")
+                        ),
                         theme::semibold(15.0),
                         palette.text,
                     );
@@ -3065,7 +3095,7 @@ mod tests {
         assert_eq!(
             RELEASE_NOTES_URL,
             format!(
-                "https://github.com/crmne/spotifast/releases/tag/v{}",
+                "https://github.com/fv-nks/latify/releases/tag/v{}",
                 env!("CARGO_PKG_VERSION")
             )
         );

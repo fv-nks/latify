@@ -388,6 +388,8 @@ pub struct PageMetadata {
     /// under the artist's own URI.
     pub play_counts: HashMap<String, u64>,
     pub upcoming: Option<crate::prerelease::UpcomingRelease>,
+    /// An artist's pictures, biography and cities.
+    pub about: Option<crate::surco_artist::ArtistAbout>,
 }
 
 /// Read song play counts and, for artists, monthly listeners and the
@@ -402,6 +404,7 @@ pub async fn page_metadata(
     let client_token = session.spclient().client_token().await?;
     let mut counts = HashMap::new();
     let mut upcoming = None;
+    let mut about = None;
     match crate::util::uri_kind(uri) {
         Some("album") => {
             let mut offset = 0;
@@ -449,14 +452,25 @@ pub async fn page_metadata(
                 ),
                 "Spotify could not return this artist overview"
             );
-            upcoming = upcoming_release(
-                body.pointer("/data/artistUnion")
-                    .ok_or_else(|| anyhow::anyhow!("missing artist overview"))?,
+            let artist = body
+                .pointer("/data/artistUnion")
+                .ok_or_else(|| anyhow::anyhow!("missing artist overview"))?;
+            upcoming = upcoming_release(artist);
+            about = crate::surco_artist::ArtistAbout::from_overview(artist);
+            // Which parts came, never whose: enough to tell a change at
+            // Spotify from an artist who gives nothing.
+            log::info!(
+                "Artist overview: header {}, photos {}, biography {}",
+                about.as_ref().is_some_and(|about| !about.header.is_empty()),
+                about.as_ref().map_or(0, |about| about.photos.len()),
+                about
+                    .as_ref()
+                    .is_some_and(|about| !about.biography.is_empty()),
             );
-            let top = body
-                .pointer("/data/artistUnion/discography/topTracks")
-                .ok_or_else(|| anyhow::anyhow!("Spotify answered without the popular songs"))?;
-            play_counts_from(top, &mut counts);
+            // An artist without popular songs still has a biography.
+            if let Some(top) = artist.pointer("/discography/topTracks") {
+                play_counts_from(top, &mut counts);
+            }
             if let Some(listeners) = monthly_listeners(&body) {
                 counts.insert(uri.to_string(), listeners);
             }
@@ -466,6 +480,7 @@ pub async fn page_metadata(
     Ok(PageMetadata {
         play_counts: counts,
         upcoming,
+        about,
     })
 }
 
@@ -509,7 +524,7 @@ fn monthly_listeners(body: &serde_json::Value) -> Option<u64> {
 }
 
 /// A Pathfinder count, a string of digits or a number.
-fn pathfinder_count(count: &serde_json::Value) -> Option<u64> {
+pub(crate) fn pathfinder_count(count: &serde_json::Value) -> Option<u64> {
     match count {
         serde_json::Value::String(text) => text.parse::<u64>().ok(),
         other => other.as_u64(),

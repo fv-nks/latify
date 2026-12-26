@@ -46,7 +46,12 @@ pub(crate) fn end_tint_session(ctx: &egui::Context) {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let fill = eased_fill(ui.ctx(), palette.panel, app.now_playing_tint());
+    // In full screen the visuals run on behind it.
+    let fill = if app.lyrics_fullscreen.is_some() {
+        egui::Color32::from_black_alpha(120)
+    } else {
+        eased_fill(ui.ctx(), palette.chrome(), None)
+    };
     egui::Panel::bottom("player-bar")
         .exact_size(theme::PLAYER_BAR_HEIGHT)
         .resizable(false)
@@ -88,11 +93,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     app.actions.push(Action::CyclePlayerBarVis);
                 }
             }
-            ui.painter().hline(
-                rect.x_range(),
-                rect.top() + 0.5,
-                egui::Stroke::new(1.0, palette.outline),
-            );
             let width = rect.width();
             let side = (width * 0.3).clamp(200.0, 420.0);
             let cy = rect.center().y;
@@ -607,14 +607,14 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         // A liked heart stays green under the pointer, like shuffle.
         let (icon, color, hover, tooltip) = if saved {
             (
-                Icon::HeartFilled,
+                Icon::SavedDisc,
                 palette.accent,
                 palette.accent_hover,
                 gettext(app.locale, "Add to playlist"),
             )
         } else {
             (
-                Icon::Heart,
+                Icon::CirclePlus,
                 palette.secondary,
                 palette.text,
                 gettext(app.locale, "Save to Liked Songs"),
@@ -630,78 +630,98 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
                 .layout(Layout::centered_and_justified(egui::Direction::LeftToRight)),
         );
         let response = theme::icon_button(&mut heart_ui, icon, 17.0, color, hover, &tooltip);
-        let popup_id = egui::Id::unique(LIKED_POPUP_ID);
-        let query_id = popup_id.with("query");
-        let checks_id = popup_id.with("checks");
-        // What the menu holds while open, dropped once it closes.
-        let forget = |ui: &mut egui::Ui| {
-            ui.data_mut(|data| {
-                data.remove::<String>(query_id);
-                data.remove::<PlaylistChecks>(checks_id);
-            });
-        };
-        // A liked song's heart opens a checklist of Liked Songs and the
-        // playlists, as Spotify's phone app does: checks change nothing
-        // until Done, and a click outside drops them. The first click on a
-        // song not yet liked still likes it at once (#792).
-        match song.as_ref().filter(|_| saved) {
-            None => {
-                egui::Popup::close_id(ui.ctx(), popup_id);
-                forget(ui);
-                if response.clicked() {
-                    app.actions.push(Action::ToggleSaved(now.uri.clone()));
-                }
+        save_menu(
+            ui,
+            app,
+            now,
+            response,
+            egui::Id::unique(LIKED_POPUP_ID),
+            song.as_ref().filter(|_| saved),
+        );
+    }
+}
+
+/// Both save buttons present the same checklist for an already liked song.
+/// Separate IDs keep input, checked rows and focus local to each popover.
+pub(super) fn save_menu(
+    ui: &mut egui::Ui,
+    app: &mut App,
+    now: &NowPlaying,
+    response: egui::Response,
+    popup_id: egui::Id,
+    liked_song: Option<&crate::api::models::PlayableItem>,
+) {
+    let palette = app.palette;
+    let query_id = popup_id.with("query");
+    let checks_id = popup_id.with("checks");
+    // What the menu holds while open, dropped once it closes.
+    let forget = |ui: &mut egui::Ui| {
+        ui.data_mut(|data| {
+            data.remove::<String>(query_id);
+            data.remove::<PlaylistChecks>(checks_id);
+        });
+    };
+    // A liked song's heart opens a checklist of Liked Songs and the
+    // playlists, as Spotify's phone app does: checks change nothing
+    // until Done, and a click outside drops them. The first click on a
+    // song not yet liked still likes it at once (#792).
+    match liked_song {
+        None => {
+            egui::Popup::close_id(ui.ctx(), popup_id);
+            forget(ui);
+            if response.clicked() {
+                app.actions.push(Action::ToggleSaved(now.uri.clone()));
             }
-            Some(item) => {
-                let shown = fastframe_ui::Menu::new()
-                    .id(popup_id)
-                    .close_on_click_outside(true)
-                    .show(&response, |menu| {
-                        let ui = menu.ui();
-                        let stored = ui.data(|data| data.get_temp::<String>(query_id));
-                        let fresh = stored.is_none();
-                        let mut query = stored.unwrap_or_default();
-                        let mut checks = ui
-                            .data(|data| data.get_temp::<PlaylistChecks>(checks_id))
-                            .filter(|checks| checks.uri == item.uri())
-                            .unwrap_or_else(|| PlaylistChecks::new(app, item));
-                        let before = app.actions.len();
-                        let field = super::widgets::playlist_picker(
-                            ui,
-                            app,
-                            std::slice::from_ref(item),
-                            &mut query,
-                            Some(&mut checks),
-                        );
-                        if fresh {
-                            field.request_focus();
+        }
+        Some(item) => {
+            let shown = fastframe_ui::Menu::new()
+                .id(popup_id)
+                .close_on_click_outside(true)
+                .show(&response, |menu| {
+                    let ui = menu.ui();
+                    let stored = ui.data(|data| data.get_temp::<String>(query_id));
+                    let fresh = stored.is_none();
+                    let mut query = stored.unwrap_or_default();
+                    let mut checks = ui
+                        .data(|data| data.get_temp::<PlaylistChecks>(checks_id))
+                        .filter(|checks| checks.uri == item.uri())
+                        .unwrap_or_else(|| PlaylistChecks::new(app, item));
+                    let before = app.actions.len();
+                    let field = super::widgets::playlist_picker(
+                        ui,
+                        app,
+                        std::slice::from_ref(item),
+                        &mut query,
+                        Some(&mut checks),
+                    );
+                    if fresh {
+                        field.request_focus();
+                    }
+                    super::widgets::picker_separator(ui, &palette);
+                    let done = ui
+                        .with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            theme::pill_button(ui, &palette, &gettext(app.locale, "Done"), true)
+                        })
+                        .inner
+                        .clicked();
+                    if done {
+                        if !checks.liked {
+                            app.actions.push(Action::ToggleSaved(now.uri.clone()));
                         }
-                        super::widgets::picker_separator(ui, &palette);
-                        let done = ui
-                            .with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                theme::pill_button(ui, &palette, &gettext(app.locale, "Done"), true)
-                            })
-                            .inner
-                            .clicked();
-                        if done {
-                            if !checks.liked {
-                                app.actions.push(Action::ToggleSaved(now.uri.clone()));
-                            }
-                            let changes = checks.changes(app, item);
-                            app.actions.extend(changes);
-                        }
-                        ui.data_mut(|data| {
-                            data.insert_temp(query_id, query);
-                            data.insert_temp(checks_id, checks);
-                        });
-                        // Done or New playlist closes it.
-                        if done || app.actions.len() > before {
-                            menu.close();
-                        }
+                        let changes = checks.changes(app, item);
+                        app.actions.extend(changes);
+                    }
+                    ui.data_mut(|data| {
+                        data.insert_temp(query_id, query);
+                        data.insert_temp(checks_id, checks);
                     });
-                if shown.is_none() {
-                    forget(ui);
-                }
+                    // Done or New playlist closes it.
+                    if done || app.actions.len() > before {
+                        menu.close();
+                    }
+                });
+            if shown.is_none() {
+                forget(ui);
             }
         }
     }
@@ -1062,7 +1082,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     let icon = now
         .filter(|_| remote)
         .and_then(|now| now.device_kind.as_deref())
-        .map_or(Icon::Speaker, super::devices::device_icon);
+        .map_or(Icon::Connect, super::devices::device_icon);
     let devices = theme::icon_button(
         ui,
         icon,
@@ -1115,7 +1135,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
         ui,
         Icon::Mic,
         18.0,
-        if app.show_lyrics_panel {
+        if app.show_lyrics_panel || app.surco_stage || app.lyrics_fullscreen.is_some() {
             palette.accent
         } else {
             palette.secondary
@@ -1125,27 +1145,41 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
     )
     .clicked()
     {
-        app.actions.push(Action::ToggleLyricsPanel);
+        app.actions.push(if app.show_lyrics_panel {
+            Action::ToggleLyricsPanel
+        } else {
+            Action::ToggleSurcoLyrics
+        });
     }
-    // The Listening activity button is the first to go in a narrow window,
-    // so it never crowds the transport.
     let left = ui.min_rect().left() - ui.spacing().item_spacing.x - (18.0 + theme::ICON_BUTTON_PAD);
+    let room = ui.ctx().content_rect().width();
     if left - transport_right >= TRANSPORT_GAP
         && theme::icon_button(
             ui,
-            Icon::Users,
+            Icon::NowPanel,
             18.0,
-            if app.show_friends_panel {
+            if super::surco::visible(app, room) {
                 palette.accent
             } else {
                 palette.secondary
             },
             palette.text,
-            &gettext(app.locale, "Listening activity"),
+            crate::i18n::say(app.locale, "Now playing view", "Vista Sonando"),
         )
         .clicked()
     {
-        app.actions.push(Action::ToggleFriendsPanel);
+        if !super::surco::fits(room, app.settings.sidebar_visible) {
+            app.actions.push(Action::ToggleSidebar);
+            if app.settings.surco_cover_hidden
+                || app.show_queue_panel
+                || app.show_lyrics_panel
+                || app.show_friends_panel
+            {
+                app.actions.push(Action::ToggleSurcoCover);
+            }
+        } else {
+            app.actions.push(Action::ToggleSurcoCover);
+        }
     }
     stream_badge(app, ui, now, transport_right);
 }
@@ -1177,14 +1211,20 @@ fn stream_badge(app: &App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transpor
         egui::StrokeKind::Inside,
     );
     painter.galley(rect.min + padding, galley, colour);
-    response.on_hover_text(stream_detail(
-        app.locale,
-        stream,
-        app.settings.soloist_normalize,
-    ));
+    response.on_hover_ui(|ui| {
+        ui.label(stream_detail(
+            app.locale,
+            stream,
+            app.settings.soloist_normalize,
+        ));
+        if let Some((_, why)) = super::soloist::below_asked(app, stream) {
+            ui.separator();
+            ui.label(why);
+        }
+    });
 }
 
-fn stream_detail(
+pub(super) fn stream_detail(
     locale: crate::i18n::Locale,
     stream: &crate::soloist::quality::Stream,
     normalize: bool,

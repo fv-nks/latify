@@ -14,8 +14,26 @@ use std::path::{Path, PathBuf};
 /// logs of its runs.
 const FOLDERS: fastframe_dirs::App = fastframe_dirs::App {
     not_copied: &["instance", "spotifast.log", "spotifast.1.log", "panic.log"],
+    ..fastframe_dirs::App::new("latify", "io.github", "fv-nks", "Latify")
+};
+
+/// The folders of the copies made before Latify had a name of its own, which
+/// carry `spotifast-portable.txt`: they stay where they are, with their
+/// sign-in and settings.
+const EARLIER: fastframe_dirs::App = fastframe_dirs::App {
+    not_copied: FOLDERS.not_copied,
     ..fastframe_dirs::App::new("spotifast", "me", "paolino", "spotifast")
 };
+
+/// Whether this is one of those copies.
+pub fn earlier_copy() -> bool {
+    static EARLIER_COPY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *EARLIER_COPY.get_or_init(|| !matches!(EARLIER.portable(), fastframe_dirs::Portable::No))
+}
+
+fn folders() -> &'static fastframe_dirs::App {
+    if earlier_copy() { &EARLIER } else { &FOLDERS }
+}
 
 #[derive(Clone, Debug)]
 pub struct AppDirs {
@@ -75,7 +93,7 @@ impl AppDirs {
     /// time from the per-user ones, or the per-user ones. Call it once this
     /// process is the running copy, before the window opens.
     pub fn discover() -> Found {
-        let found = FOLDERS.discover(|copy, from| {
+        let found = folders().discover(|copy, from| {
             // The copy starts with the sign-in it was made from, under
             // credential entries of its own.
             crate::credentials::adopt_profile(&copy.state, &from.state)
@@ -111,23 +129,25 @@ impl AppDirs {
     /// The per-user folders, which an installed copy uses whether or not
     /// this copy is portable.
     pub fn installed() -> Self {
-        FOLDERS.installed().map_or_else(Self::fallback, Self::from)
+        folders()
+            .installed()
+            .map_or_else(Self::fallback, Self::from)
     }
 
     /// The single-instance slot's scope for a portable copy, so it never
     /// hands its launches to an installed copy, or to a portable copy in
     /// another folder, which keep other settings.
     pub fn instance_scope() -> Option<String> {
-        FOLDERS.portable().instance_scope()
+        folders().portable().instance_scope()
     }
 
     /// No home folder at all: the current directory.
     fn fallback() -> Self {
         let fallback = std::env::current_dir().unwrap_or_default();
         Self {
-            config: fallback.join("spotifast-config"),
-            state: fallback.join("spotifast-state"),
-            cache: fallback.join("spotifast-cache"),
+            config: fallback.join("latify-config"),
+            state: fallback.join("latify-state"),
+            cache: fallback.join("latify-cache"),
         }
     }
 
@@ -137,7 +157,7 @@ impl AppDirs {
     }
 
     pub fn settings_file(&self) -> PathBuf {
-        self.config.join("settings.json")
+        self.config.join("surco.json")
     }
 
     /// Winamp skins the listener has added, as `.wsz` files or folders.
@@ -299,9 +319,14 @@ fn account_file_name(account_id: &str) -> String {
 }
 
 /// What eframe remembers about the main window, in the folder it picks
-/// itself, which on Windows is `%APPDATA%\spotifast\data`.
+/// itself, which on Windows is `%APPDATA%\latify\data`.
 pub fn installed_window_file() -> Option<PathBuf> {
-    eframe::storage_dir("spotifast").map(|dir| dir.join("app.ron"))
+    eframe::storage_dir(if earlier_copy() {
+        "spotifast"
+    } else {
+        "latify"
+    })
+    .map(|dir| dir.join("app.ron"))
 }
 
 /// Gives a portable copy that has no window file yet a copy of `from`, so
@@ -463,11 +488,32 @@ mod tests {
         );
     }
 
-    /// Installed copies, and every copy on Linux and macOS, keep the folders
-    /// they always had.
+    /// A copy from before the new name is told by its marker, and keeps the
+    /// folder its sign-in is filed under.
     #[test]
-    fn the_per_user_folders_are_the_ones_spotifast_always_used() {
-        let Some(project) = directories::ProjectDirs::from("me", "paolino", "spotifast") else {
+    fn a_copy_from_before_the_name_keeps_its_folder() {
+        assert_eq!(EARLIER.slug, "spotifast");
+        assert_eq!(FOLDERS.slug, "latify");
+        assert_eq!(EARLIER.not_copied, FOLDERS.not_copied);
+        assert!(!earlier_copy(), "the tests are not a portable copy");
+        for (marker, slug) in [
+            (
+                include_str!("../packaging/windows/latify-portable.txt"),
+                "latify-portable-v1",
+            ),
+            (
+                include_str!("../packaging/windows/latify-installer.txt"),
+                "latify-installer-v1",
+            ),
+        ] {
+            assert_eq!(marker.trim(), slug);
+        }
+    }
+
+    /// A new installation shares no folder with Spotifast.
+    #[test]
+    fn the_per_user_folders_are_latifys_own() {
+        let Some(project) = directories::ProjectDirs::from("io.github", "fv-nks", "Latify") else {
             return;
         };
         let dirs = AppDirs::installed();

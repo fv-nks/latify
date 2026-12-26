@@ -39,20 +39,55 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         return;
     }
-    ui.add_space(6.0);
-    let greeting = crate::util::greeting(app.locale);
-    theme::text(ui, greeting.as_ref(), theme::bold(30.0), palette.text);
-    ui.add_space(12.0);
+    let key = egui::Id::unique("surco-home-view");
+    let mut view = ui.data(|data| data.get_temp::<u8>(key)).unwrap_or_default();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        for (index, text) in [
+            (0, crate::i18n::say(app.locale, "All", "Todo")),
+            (1, crate::i18n::say(app.locale, "Music", "Música")),
+            (2, crate::i18n::say(app.locale, "Podcasts", "Pódcasts")),
+        ] {
+            if theme::soft_button(ui, &palette, None, text, view == index).clicked() {
+                view = index;
+                ui.data_mut(|data| data.insert_temp(key, view));
+            }
+        }
+    });
+    ui.add_space(14.0);
+    if view == 2 {
+        ui.horizontal_wrapped(|ui| {
+            for (title, page) in [
+                (
+                    crate::i18n::say(app.locale, "Your podcasts", "Tus pódcasts"),
+                    Page::Podcasts,
+                ),
+                (
+                    crate::i18n::say(app.locale, "Your episodes", "Tus episodios"),
+                    Page::Episodes,
+                ),
+            ] {
+                if theme::soft_button(ui, &palette, Some(Icon::Mic), title, false).clicked() {
+                    app.actions.push(Action::Open(page));
+                }
+            }
+        });
+        podcasts(app, ui);
+        return;
+    }
     quick_access(app, ui);
-    ui.add_space(16.0);
+    ui.add_space(40.0);
+    recently_played(app, ui);
+    saved_albums(app, ui);
 
     if app.settings.home.made_for_you.visible {
         made_for_you(app, ui);
         top_mixes(app, ui);
     }
     new_releases(app, ui);
-    recently_played(app, ui);
-    podcasts(app, ui);
+    if view == 0 {
+        podcasts(app, ui);
+    }
     top_artists(app, ui);
     top_tracks(app, ui);
     if app.settings.home.recommendations.visible {
@@ -73,7 +108,7 @@ struct Tile {
 }
 
 /// The height of a quick-access tile, and so the side of its cover.
-const TILE_HEIGHT: f32 = 60.0;
+const TILE_HEIGHT: f32 = 48.0;
 /// How many quick-access tiles Home shows, as Spotify does.
 const TILES: usize = 8;
 
@@ -193,8 +228,8 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let tiles = quick_access_tiles(app);
     let available = ui.available_width();
-    let columns = ((available / 300.0).floor() as usize).clamp(2, 4);
-    let gap = 10.0;
+    let columns = if available >= 735.0 { 4 } else { 2 };
+    let gap = 8.0;
     let tile_width = (available - gap * (columns as f32 - 1.0)) / columns as f32;
     let rows = tiles.len().div_ceil(columns);
     for row in 0..rows {
@@ -215,12 +250,21 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                 };
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(tile_width, TILE_HEIGHT), Sense::click());
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), name)
+                });
+                theme::focus_ring(ui, &response);
                 if ui.is_rect_visible(rect) {
                     let hovered = ui.rect_contains_pointer(rect);
-                    let fill = if hovered {
-                        palette.surface_hover
+                    let amount = if app.motion.reduced() {
+                        if hovered { 1.0 } else { 0.0 }
                     } else {
-                        palette.surface
+                        ui.ctx().animate_bool_with_time(response.id, hovered, 0.13)
+                    };
+                    let fill = if palette.dark {
+                        egui::Color32::from_white_alpha((28.0 + 28.0 * amount) as u8)
+                    } else {
+                        palette.surface.lerp_to_gamma(palette.surface_hover, amount)
                     };
                     ui.painter().rect_filled(rect, CornerRadius::same(6), fill);
                     let cover = Rect::from_min_size(rect.min, Vec2::splat(TILE_HEIGHT));
@@ -239,16 +283,25 @@ fn quick_access(app: &mut App, ui: &mut egui::Ui) {
                     }
                     let play_room = if hovered && uri.is_some() { 52.0 } else { 12.0 };
                     let text_rect = Rect::from_min_max(
-                        pos2(cover.right() + 12.0, rect.top()),
+                        pos2(cover.right() + 8.0, rect.top()),
                         pos2(rect.right() - play_room, rect.bottom()),
                     );
-                    crate::bidi::paint_line(
-                        &ui.painter().with_clip_rect(text_rect),
-                        text_rect.left(),
-                        text_rect.right(),
-                        rect.center().y,
+                    let galley = widgets::ellipsized(
+                        ui,
                         name,
-                        theme::bold(14.5),
+                        theme::semibold(14.5),
+                        palette.text,
+                        text_rect.width().max(1.0),
+                        2,
+                    );
+                    let fitted =
+                        text_rect.shrink2(vec2(0.0, (text_rect.height() - galley.size().y) * 0.5));
+                    if galley.elided && ui.rect_contains_pointer(text_rect) {
+                        response.clone().on_hover_text(name);
+                    }
+                    ui.painter().with_clip_rect(text_rect).galley(
+                        crate::bidi::galley_pos(fitted, &galley),
+                        galley,
                         palette.text,
                     );
                     if hovered && let Some(uri) = uri {
@@ -407,6 +460,38 @@ fn new_releases(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+fn saved_albums(app: &mut App, ui: &mut egui::Ui) {
+    let albums: Vec<_> = app
+        .library
+        .albums
+        .items
+        .iter()
+        .take(12)
+        .map(|saved| saved.album.clone())
+        .collect();
+    if albums.is_empty() {
+        return;
+    }
+    let palette = app.palette;
+    if widgets::linked_shelf(
+        ui,
+        &palette,
+        "surco-saved-albums",
+        crate::i18n::say(
+            app.locale,
+            "Albums in your library",
+            "Álbumes de tu biblioteca",
+        ),
+        |ui| {
+            for album in &albums {
+                release_card(app, ui, album);
+            }
+        },
+    ) {
+        app.actions.push(Action::Open(Page::Albums));
+    }
+}
+
 fn release_card(app: &mut App, ui: &mut egui::Ui, album: &Album) {
     let artists =
         crate::api::models::join_names(album.artists.iter().map(|artist| artist.name.as_str()));
@@ -502,24 +587,33 @@ fn playlist_cards(app: &mut App, ui: &mut egui::Ui, menu: &str, playlists: &[Pla
 
 fn recently_played(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let history = match app.home.recently_played.clone() {
+    let history = match &app.home.recently_played {
         Loadable::Loaded(history) => history,
         Loadable::Loading | Loadable::NotLoaded => {
             widgets::shelf(
                 ui,
                 &palette,
                 "recent",
-                &gettext(app.locale, "Recently played"),
+                if app.locale == crate::i18n::Locale::Spanish {
+                    "Sigue reproduciendo"
+                } else {
+                    "Recently played"
+                },
                 |ui| widgets::skeleton_cards(ui, &palette, app.locale, 7, false),
             );
             return;
         }
         Loadable::Failed(message) => {
+            let message = message.clone();
             widgets::shelf(
                 ui,
                 &palette,
                 "recent",
-                &gettext(app.locale, "Recently played"),
+                if app.locale == crate::i18n::Locale::Spanish {
+                    "Sigue reproduciendo"
+                } else {
+                    "Recently played"
+                },
                 |ui| {
                     widgets::error_row(ui, app, &message, Some(Page::Home));
                 },
@@ -529,15 +623,23 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
     };
     let mut seen = std::collections::HashSet::new();
     let tracks: Vec<_> = history
-        .into_iter()
+        .iter()
         .filter(|entry| {
-            entry
-                .track
+            // A full album listen should not fill the whole shelf with
+            // identical artwork. Keep the latest track of each album.
+            let track = &entry.track;
+            let album = track
+                .album
+                .as_ref()
+                .map(|a| a.id.as_str())
+                .filter(|id| !id.is_empty());
+            track
                 .id
                 .as_ref()
-                .is_some_and(|id| seen.insert(id.clone()))
+                .is_some_and(|id| seen.insert(album.unwrap_or(id.as_str())))
         })
         .take(16)
+        .cloned()
         .collect();
     if tracks.is_empty() {
         return;
@@ -546,7 +648,11 @@ fn recently_played(app: &mut App, ui: &mut egui::Ui) {
         ui,
         &palette,
         "recent",
-        &gettext(app.locale, "Recently played"),
+        if app.locale == crate::i18n::Locale::Spanish {
+            "Sigue reproduciendo"
+        } else {
+            "Recently played"
+        },
         |ui| {
             for entry in &tracks {
                 let track = &entry.track;

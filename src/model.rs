@@ -1101,6 +1101,12 @@ pub enum Dialog {
         shown: Option<String>,
         title: String,
     },
+    /// An artist's pictures, biography and cities, open at one picture.
+    ArtistAbout {
+        uri: String,
+        name: String,
+        photo: usize,
+    },
     CreatePlaylist {
         name: String,
         public: bool,
@@ -1391,8 +1397,23 @@ pub enum Action {
     ToggleSidebar,
     ToggleQueuePanel,
     ToggleLyricsPanel,
+    ToggleSurcoLyrics,
+    /// Full screen: the cover and the lyrics, or only the visuals.
+    ToggleSurcoVisuals,
+    NextSurcoVisual,
+    /// Takes the design on screen out of the visuals.
+    HideSurcoVisual,
+    /// Leaves full screen for the page where the designs are chosen.
+    ChooseSurcoVisuals,
+    SurcoWheel(u8),
+    SurcoAccent(Option<[u8; 3]>),
     /// Show or hide what friends are listening to, in the right panel.
     ToggleFriendsPanel,
+    ToggleSurcoCover,
+    PreviewSurcoQueue,
+    /// Reads the playing artist for the listening column.
+    PreviewSurcoArtist(String),
+    SetSurcoBackground(Option<[u8; 3]>),
     SetLyricsFullscreen(bool),
     LyricsLineShown(Option<usize>),
     FollowLyrics,

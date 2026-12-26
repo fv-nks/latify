@@ -26,7 +26,7 @@
 
 /// The name every request and reply starts with, so a copy of another app
 /// never obeys Spotifast's requests.
-const NAME: &str = "spotifast";
+const NAME: &str = "latify";
 
 /// The reply to an accepted command.
 const OK_REPLY: &str = "ok";
@@ -190,7 +190,7 @@ fn reply(line: &str) -> std::io::Result<Reply> {
     } else {
         Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "the running Spotifast answered something unexpected",
+            "the running Latify answered something unexpected",
         ))
     }
 }
@@ -239,9 +239,7 @@ fn claim(
             Outcome::Surfaced
         }
         fastframe_instance::Claim::Unanswered | _ => {
-            log::warn!(
-                "Spotifast is already running but did not answer; not starting a second copy"
-            );
+            log::warn!("Latify is already running but did not answer; not starting a second copy");
             Outcome::Surfaced
         }
     }

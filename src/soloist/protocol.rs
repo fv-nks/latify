@@ -81,6 +81,9 @@ pub struct Client {
     endpoint: Arc<RwLock<Endpoint>>,
     /// Soloist acknowledgements have command names, not request IDs.
     serial: Arc<tokio::sync::Mutex<()>>,
+    /// Questions take turns among themselves, so that a slow answer never
+    /// holds back the listener's next command.
+    asking: Arc<tokio::sync::Mutex<()>>,
     /// How far behind Soloist's position the sound is, in our audio route.
     audio_delay_ms: Arc<AtomicU32>,
     /// The Autoplay setting turned off; on by default, as the setting is.
@@ -124,6 +127,11 @@ impl Client {
             let state = self.endpoint.read().unwrap_or_else(|e| e.into_inner());
             (state.port?, state.device.clone()?, state.active)
         };
+        if !active && for_a_loaded_player(request) {
+            // Another device, or none, has what plays: this one would answer
+            // that it did as told and stay silent.
+            return None;
+        }
         match request {
             ApiRequest::PlaybackState { seq } if active => {
                 let state = self
@@ -181,7 +189,7 @@ impl Client {
             ApiRequest::Remote {
                 action, device_id, ..
             } if device_id.is_some() && device_id == &device.id => {
-                let commands = commands(request, self.autoplay())?;
+                let commands = commands(request, self.autoplay(), active)?;
                 let result = async {
                     let _guard = self.serial.lock().await;
                     for command in commands {
@@ -220,8 +228,52 @@ impl Client {
             _ => None,
         }
     }
+    /// Whether `request` starts something on this Soloist.
+    pub fn starts(&self, request: &ApiRequest) -> bool {
+        let device = match request {
+            ApiRequest::Remote {
+                action: RemoteAction::Play,
+                device_id,
+                ..
+            }
+            | ApiRequest::ShufflePlay { device_id, .. } => device_id,
+            _ => return false,
+        };
+        let state = self.endpoint.read().unwrap_or_else(|e| e.into_inner());
+        device.is_some()
+            && state
+                .device
+                .as_ref()
+                .is_some_and(|own| own.id.as_ref() == device.as_ref())
+    }
+
+    /// Whether `request` asks this Soloist to go on with a song it does not
+    /// hold, as after a start: Spotify has to hand it over first.
+    pub fn wakes(&self, request: &ApiRequest) -> bool {
+        self.starts(request)
+            && matches!(request, ApiRequest::Remote { play: None, .. })
+            && !self
+                .endpoint
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .active
+    }
+
+    /// Whether what `request` asked for `ago` already plays here, though
+    /// whoever carried it has not said so yet.
+    pub async fn began(&self, request: &ApiRequest, ago: Duration) -> bool {
+        let Some(port) = self.endpoint.read().unwrap_or_else(|e| e.into_inner()).port else {
+            return false;
+        };
+        let state = self.rpc(port, json!({"command":"get_state"}), Some("playback_state"));
+        match tokio::time::timeout(Duration::from_millis(700), state).await {
+            Ok(Ok(state)) => started(&state, request, ago),
+            _ => false,
+        }
+    }
+
     async fn rpc(&self, port: u16, body: Value, response_type: Option<&str>) -> Result<Value> {
-        let _guard = self.serial.lock().await;
+        let _guard = self.asking.lock().await;
         self.rpc_unlocked(port, body, response_type).await
     }
     async fn rpc_unlocked(
@@ -284,6 +336,58 @@ fn single_song(play: &crate::api::PlayRequest, autoplay: bool) -> Option<&str> {
     .then_some(uri)
 }
 
+/// An album or a playlist to play from its first song. Soloist loads it by
+/// itself, without the trip through Spotify's servers that a chosen row needs.
+fn whole_context(play: &crate::api::PlayRequest) -> Option<&str> {
+    let uri = play.context_uri.as_deref()?;
+    (matches!(crate::util::uri_kind(uri), Some("album" | "playlist"))
+        && play.uris.is_empty()
+        && play.position_ms == 0
+        && play.offset_uri.is_none()
+        && play.offset_position.is_none_or(|position| position == 0))
+    .then_some(uri)
+}
+
+/// Commands that mean nothing to a player that holds no song.
+fn for_a_loaded_player(request: &ApiRequest) -> bool {
+    matches!(
+        request,
+        ApiRequest::Remote {
+            action: RemoteAction::Play,
+            play: None,
+            ..
+        } | ApiRequest::Remote {
+            action: RemoteAction::Next | RemoteAction::Previous | RemoteAction::Seek,
+            ..
+        }
+    )
+}
+
+/// Whether `state` is what `request` asked for `ago`: its song, or its list,
+/// playing from where it was to start and for no longer than that.
+fn started(state: &Value, request: &ApiRequest, ago: Duration) -> bool {
+    let playing = state["is_active"] == true
+        && matches!(state["status"].as_str(), Some("playing" | "buffering"));
+    let play = match request {
+        ApiRequest::Remote { play, .. } => play.as_ref(),
+        ApiRequest::ShufflePlay { play, .. } => Some(play),
+        _ => return false,
+    };
+    let Some(play) = play else {
+        // Going on: whatever it is, it goes on.
+        return playing;
+    };
+    let position = state["position"]["position_ms"].as_u64().unwrap_or(0);
+    let latest = u64::from(play.position_ms) + ago.as_millis() as u64 + 1_000;
+    let row = play.offset_position.unwrap_or(0) as usize;
+    let song = play.offset_uri.as_ref().or_else(|| play.uris.get(row));
+    let context = play.context_uri.as_deref();
+    playing
+        && position <= latest
+        && song.is_none_or(|song| state["item"]["uri"] == song.as_str())
+        && context.is_none_or(|context| state["context"]["uri"] == context)
+}
+
 /// Shuffle Play of one song: shuffle on first, so what Autoplay adds after
 /// it plays shuffled too, as the Web API's shuffle play would.
 fn shuffle_play_commands(play: &crate::api::PlayRequest, autoplay: bool) -> Option<Vec<Value>> {
@@ -297,7 +401,7 @@ fn failure(error: anyhow::Error) -> ApiError {
     ApiError::Network(error.to_string())
 }
 
-fn commands(request: &ApiRequest, autoplay: bool) -> Option<Vec<Value>> {
+fn commands(request: &ApiRequest, autoplay: bool, active: bool) -> Option<Vec<Value>> {
     let ApiRequest::Remote {
         action,
         play,
@@ -314,6 +418,11 @@ fn commands(request: &ApiRequest, autoplay: bool) -> Option<Vec<Value>> {
         RemoteAction::Play if play.is_none() => json!({"command":"play"}),
         RemoteAction::Play
             if let Some(uri) = play.as_ref().and_then(|play| single_song(play, autoplay)) =>
+        {
+            json!({"command":"play", "uri":uri})
+        }
+        RemoteAction::Play
+            if let Some(uri) = play.as_ref().filter(|_| active).and_then(whole_context) =>
         {
             json!({"command":"play", "uri":uri})
         }
@@ -562,7 +671,7 @@ mod tests {
             crate::api::PlayRequest::context("spotify:track:one"),
         ] {
             assert_eq!(
-                commands(&remote_play(play.clone()), true).unwrap(),
+                commands(&remote_play(play.clone()), true, false).unwrap(),
                 vec![json!({"command":"play", "uri":"spotify:track:one"})]
             );
             assert_eq!(
@@ -573,7 +682,7 @@ mod tests {
                 ]
             );
             // With Autoplay off the song stops at its end, as before.
-            assert!(commands(&remote_play(play.clone()), false).is_none());
+            assert!(commands(&remote_play(play.clone()), false, true).is_none());
             assert!(shuffle_play_commands(&play, false).is_none());
         }
         // Everything else keeps the Web API route: its context, its order,
@@ -598,9 +707,163 @@ mod tests {
             song().starting_at_uri("spotify:track:other"),
             song().starting_at_index(1),
         ] {
-            assert!(commands(&remote_play(play.clone()), true).is_none());
+            assert!(commands(&remote_play(play.clone()), true, false).is_none());
             assert!(shuffle_play_commands(&play, true).is_none());
         }
+    }
+
+    #[test]
+    fn a_whole_album_or_playlist_skips_the_trip_through_spotify() {
+        use crate::api::PlayRequest;
+        for uri in ["spotify:album:a", "spotify:playlist:p"] {
+            for play in [
+                PlayRequest::context(uri),
+                PlayRequest::context(uri).starting_at_index(0),
+            ] {
+                assert_eq!(
+                    commands(&remote_play(play.clone()), true, true).unwrap(),
+                    vec![json!({"command":"play", "uri":uri})]
+                );
+                assert!(
+                    commands(&remote_play(play), true, false).is_none(),
+                    "another device plays: Spotify moves the music here"
+                );
+            }
+        }
+        for play in [
+            PlayRequest::context("spotify:album:a").starting_at_index(3),
+            PlayRequest::context("spotify:album:a").starting_at_uri("spotify:track:t"),
+            PlayRequest::context("spotify:user:me:collection"),
+            PlayRequest {
+                position_ms: 9_000,
+                ..PlayRequest::context("spotify:album:a")
+            },
+        ] {
+            assert!(commands(&remote_play(play), true, true).is_none());
+        }
+    }
+
+    /// Told to go on, a Soloist without a song says yes and stays silent.
+    #[tokio::test]
+    async fn going_on_is_not_asked_of_a_player_that_holds_nothing() {
+        let client = Client::default();
+        client.bind(Some(Device {
+            id: Some("soloist".into()),
+            ..Device::default()
+        }));
+        // Nobody listens on this port: an answer would be an error.
+        client.listening(Some(1));
+        for action in [
+            RemoteAction::Play,
+            RemoteAction::Next,
+            RemoteAction::Previous,
+        ] {
+            assert!(client.dispatch(&remote(action)).await.is_none());
+        }
+        assert!(client.wakes(&remote(RemoteAction::Play)));
+        client.active(true);
+        assert!(!client.wakes(&remote(RemoteAction::Play)));
+        assert!(client.starts(&remote(RemoteAction::Play)));
+        assert!(!client.starts(&remote(RemoteAction::Pause)));
+        client.bind(None);
+        assert!(!client.starts(&remote(RemoteAction::Play)));
+    }
+
+    /// The state is asked every few seconds; one slow answer used to hold
+    /// Next and Pause back for as long as it took.
+    #[tokio::test]
+    async fn a_question_without_an_answer_does_not_hold_back_a_command() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (asked, was_asked) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut silent = tokio_tungstenite::accept_async(stream).await.unwrap();
+            silent.next().await.unwrap().unwrap();
+            asked.send(()).unwrap();
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            socket.next().await.unwrap().unwrap();
+            let done = json!({"type":"command_result", "command":"skip_next"});
+            socket
+                .send(Message::Text(done.to_string().into()))
+                .await
+                .unwrap();
+            silent
+        });
+        let client = Client::default();
+        client.listening(Some(port));
+        client.active(true);
+        client.bind(Some(Device {
+            id: Some("soloist".into()),
+            ..Device::default()
+        }));
+        let question = tokio::spawn({
+            let client = client.clone();
+            async move { client.dispatch(&ApiRequest::PlaybackState { seq: 1 }).await }
+        });
+        was_asked.await.unwrap();
+        let next = remote(RemoteAction::Next);
+        let answer = tokio::time::timeout(Duration::from_secs(2), client.dispatch(&next))
+            .await
+            .expect("the command goes ahead of the question");
+        assert!(matches!(
+            answer,
+            Some(ApiResponse::Remote { result: Ok(()), .. })
+        ));
+        question.abort();
+        drop(server.await.unwrap());
+    }
+
+    #[test]
+    fn a_play_has_begun_only_when_its_own_song_does() {
+        use crate::api::PlayRequest;
+        let state = |song: &str, position: u64, status: &str| {
+            json!({"is_active":true, "status":status, "item":{"uri":song},
+                "context":{"uri":"spotify:album:a"}, "position":{"position_ms":position}})
+        };
+        let second = Duration::from_secs(2);
+        let row = remote_play(
+            PlayRequest::context("spotify:album:a").starting_at_uri("spotify:track:one"),
+        );
+        assert!(started(
+            &state("spotify:track:one", 900, "playing"),
+            &row,
+            second
+        ));
+        for other in [
+            state("spotify:track:two", 900, "playing"),
+            state("spotify:track:one", 90_000, "playing"),
+            state("spotify:track:one", 900, "paused"),
+        ] {
+            assert!(!started(&other, &row, second));
+        }
+        let elsewhere = remote_play(PlayRequest::context("spotify:album:b"));
+        assert!(!started(
+            &state("spotify:track:one", 0, "playing"),
+            &elsewhere,
+            second
+        ));
+        let list = remote_play(
+            PlayRequest::tracks(vec!["spotify:track:one".into(), "spotify:track:two".into()])
+                .starting_at_index(1),
+        );
+        assert!(started(
+            &state("spotify:track:two", 0, "buffering"),
+            &list,
+            second
+        ));
+        assert!(!started(
+            &state("spotify:track:one", 0, "playing"),
+            &list,
+            second
+        ));
+        let on = remote(RemoteAction::Play);
+        assert!(started(
+            &state("spotify:track:x", 70_000, "playing"),
+            &on,
+            second
+        ));
     }
 
     /// The setting reaches the route through the client the backend keeps.
@@ -748,7 +1011,7 @@ mod tests {
             *repeat = "track".into();
         }
         assert_eq!(
-            commands(&request, true).unwrap(),
+            commands(&request, true, true).unwrap(),
             vec![
                 json!({"command":"set_repeat_context","enabled":false}),
                 json!({"command":"set_repeat_track","enabled":true})

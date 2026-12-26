@@ -91,7 +91,14 @@ pub fn build_blocking(
 }
 
 fn client_builder(proxy: &ProxyConfig) -> Result<reqwest::ClientBuilder, String> {
-    apply_proxy(plain_builder().user_agent(user_agent()), proxy)
+    // A connection that died in silence, as after the computer sleeps, is
+    // noticed in seconds, not once the whole request has run out of time.
+    let builder = plain_builder()
+        .user_agent(user_agent())
+        .connect_timeout(Duration::from_secs(6))
+        .http2_keep_alive_interval(Duration::from_secs(5))
+        .http2_keep_alive_timeout(Duration::from_secs(4));
+    apply_proxy(builder, proxy)
 }
 
 pub(crate) fn blocking_builder(
@@ -160,7 +167,7 @@ pub(crate) fn plain_client() -> reqwest::Client {
 }
 
 fn user_agent() -> &'static str {
-    concat!("Spotifast/", env!("CARGO_PKG_VERSION"))
+    concat!("Latify/", env!("CARGO_PKG_VERSION"))
 }
 
 #[cfg(test)]
