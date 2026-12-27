@@ -17,13 +17,13 @@ It looks and works like the Spotify you know, uses far less memory, and has desi
 
 The Spotify desktop app carries a whole web browser inside. Latify does not: it is a native Windows program, written in [Rust](https://www.rust-lang.org), that draws its window straight on the graphics card. That is why it takes much less.
 
-| Just opened, no music playing | Latify | Spotify app |
+| Just opened | Latify | Spotify app |
 |---|---|---|
-| Memory, as Task Manager shows it | **95 MB** | 356 MB |
+| Memory, as Task Manager shows it | **115 MB** | 356 MB |
 | Processes | **3** | 7 |
 | Disk space | **63 MB** | 460 MB |
 
-Measured on December 26, 2026, on the same computer, with Windows 11, a Ryzen 7 5700X and 16 GB of memory. Latify's figures include Soloist, the Spotify player it uses for sound. The Spotify app was version 1.314.3042 from the Microsoft Store. Your figures will differ, and the full-screen designs use the graphics card while they are open.
+Measured on December 26 and 27, 2026, on the same computer, with Windows 11, a Ryzen 7 5700X and 16 GB of memory. Latify's figures include Soloist, the Spotify player it uses for sound. The Spotify app was version 1.314.3042 from the Microsoft Store, with no music playing. Your figures will differ, and the full-screen designs use the graphics card while they are open.
 
 ## What it has
 
