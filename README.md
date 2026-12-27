@@ -1,92 +1,94 @@
-<p align="center"><img src="docs/images/logo.png" width="112" alt="Latify logo"></p>
+<p align="center"><strong>Español</strong> · <a href="README.en.md">Read this in English</a></p>
+
+<p align="center"><img src="docs/images/logo.png" width="112" alt="Logo de Latify"></p>
 <h1 align="center">Latify</h1>
-<p align="center"><strong>A Spotify client for Windows, written in Rust.</strong><br>
-It looks and works like the Spotify you know, uses far less memory, and has designs that move with the music.</p>
+<p align="center"><strong>Un cliente de Spotify para Windows, escrito en Rust.</strong><br>
+Se ve y se usa como el Spotify que conoces, gasta mucha menos memoria y tiene diseños que se mueven con la música.</p>
 
 <p align="center">
-<img src="https://img.shields.io/badge/written_in-Rust-b7410e?logo=rust&logoColor=white" alt="Written in Rust">
-<img src="https://img.shields.io/badge/Windows-10_and_11-2b2b2b" alt="Windows 10 and 11">
-<img src="https://img.shields.io/badge/open_source-MIT-9be931" alt="Open source, MIT license">
+<img src="https://img.shields.io/badge/escrito_en-Rust-b7410e?logo=rust&logoColor=white" alt="Escrito en Rust">
+<img src="https://img.shields.io/badge/Windows-10_y_11-2b2b2b" alt="Windows 10 y 11">
+<img src="https://img.shields.io/badge/código_abierto-MIT-9be931" alt="Código abierto, licencia MIT">
 </p>
 
-<p align="center"><a href="https://github.com/fv-nks/latify/releases/latest"><strong>Download</strong></a> · <a href="docs/connect.md">How to connect</a> · <a href="README.es.md">Español</a></p>
+<p align="center"><a href="https://github.com/fv-nks/latify/releases/latest"><strong>Descargar</strong></a> · <a href="docs/conectar.md">Cómo conectarlo</a></p>
 
-<p align="center"><a href="docs/video/latify-en.mp4"><img src="docs/video/latify-en.webp" alt="Latify in use: home, lyrics over a gradient and full-screen designs"></a></p>
+<p align="center"><a href="docs/video/latify-es.mp4"><img src="docs/video/latify-es.webp" alt="Latify en uso: inicio, letra con degradado y diseños a pantalla completa"></a></p>
 
-## Written in Rust
+## Escrito en Rust
 
-The Spotify desktop app carries a whole web browser inside. Latify does not: it is a native Windows program, written in [Rust](https://www.rust-lang.org), that draws its window straight on the graphics card. That is why it takes much less.
+La app de Spotify para computador lleva un navegador completo adentro. Latify no: es un programa nativo de Windows, escrito en [Rust](https://www.rust-lang.org), que dibuja su ventana directamente con la tarjeta de video. Por eso ocupa mucho menos.
 
-| Just opened | Latify | Spotify app |
+| Recién abierto | Latify | App de Spotify |
 |---|---|---|
-| Memory, as Task Manager shows it | **115 MB** | 356 MB |
-| Processes | **3** | 7 |
-| Disk space | **63 MB** | 460 MB |
+| Memoria, según el Administrador de tareas | **115 MB** | 356 MB |
+| Procesos | **3** | 7 |
+| Espacio en disco | **63 MB** | 460 MB |
 
-Measured on December 26 and 27, 2026, on the same computer, with Windows 11, a Ryzen 7 5700X and 16 GB of memory. Latify's figures include Soloist, the Spotify player it uses for sound. The Spotify app was version 1.314.3042 from the Microsoft Store, with no music playing. Your figures will differ, and the full-screen designs use the graphics card while they are open.
+Medido el 26 y 27 de diciembre de 2026 en un mismo computador, con Windows 11, un Ryzen 7 5700X y 16 GB de memoria. Latify incluye ahí a Soloist, el reproductor de Spotify que usa para el sonido. La app de Spotify era la versión 1.314.3042 de la Microsoft Store, sin música sonando. En tu equipo las cifras van a cambiar, y los diseños a pantalla completa usan la tarjeta de video mientras están abiertos.
 
-## What it has
+## Qué tiene
 
-- **Reactive designs in full screen.** There are 26, abstract and in the colors of the album cover: ferrofluid, ink, mercury, origami, coral and more. They move with the drums, the bass and the main notes. You choose which ones to see and for how long.
-- **Lyrics over a moving gradient**, also in the colors of the cover. Click a line to jump to that part of the song.
-- **A familiar layout.** Library on the left, your music in the center and the cover on the right.
-- **Speed.** The window appears in under a second, and the designs are prepared in the background so full screen opens right away.
-- **Artist pages** with photos, biography, listeners and cities, when Spotify has them.
-- **Audio quality in plain sight.** It shows the format that actually arrives, next to the one you asked for.
-- **Yours to adjust.** Six dark backgrounds and any accent color.
-- **English and Spanish** throughout.
+- **Diseños reactivos a pantalla completa.** Son 26, abstractos y con los colores de la portada: ferrofluido, tinta, mercurio, origami, coral y más. Se mueven con la batería, el bajo y las notas principales. Tú eliges cuáles ver y por cuánto tiempo.
+- **Letra sobre un degradado en movimiento**, también con los colores de la portada. Haz clic en una línea para saltar a esa parte de la canción.
+- **Una distribución conocida.** Biblioteca a la izquierda, tu música al centro y la portada a la derecha.
+- **Rapidez.** La ventana aparece en menos de un segundo y los diseños se preparan por detrás, para que la pantalla completa abra de inmediato.
+- **Páginas de artista** con fotos, biografía, oyentes y ciudades, cuando Spotify las tiene.
+- **Calidad de audio a la vista.** Muestra el formato que llega de verdad, junto al que pediste.
+- **A tu gusto.** Seis fondos oscuros y el color que quieras.
+- **Español e inglés** en toda la app.
 
 | | |
 |---|---|
-| ![Home](docs/images/home.jpg) | ![Lyrics over a gradient](docs/images/lyrics.jpg) |
-| ![A playlist with its gradient header](docs/images/playlist.jpg) | ![Choosing the designs](docs/images/settings.jpg) |
-| ![A full-screen design](docs/images/visual-1.jpg) | ![Another full-screen design](docs/images/visual-2.jpg) |
+| ![Inicio](docs/images/home-es.jpg) | ![Letra sobre un degradado](docs/images/lyrics-es.jpg) |
+| ![Una lista con su cabecera en degradado](docs/images/playlist-es.jpg) | ![Elegir los diseños](docs/images/settings-es.jpg) |
+| ![Diseño a pantalla completa](docs/images/visual-1.jpg) | ![Otro diseño a pantalla completa](docs/images/visual-2.jpg) |
 
-The pictures and the video come from the demo in the source code, with sample songs and covers.
+Las fotos y el video son de la demostración que trae el código, con canciones y portadas de ejemplo.
 
-## How it differs from Spotifast
+## Qué cambia respecto de Spotifast
 
-Latify starts from [Spotifast 0.18.0](https://github.com/crmne/spotifast) by Carmine Paolino, which is also written in Rust. The engine and the connection to Spotify come from there. Latify adds:
+Latify parte de [Spotifast 0.18.0](https://github.com/crmne/spotifast), de Carmine Paolino, que también está escrito en Rust. De ahí vienen el motor y la conexión con Spotify. Latify le agrega:
 
-- A layout closer to Spotify's, with the cover and the artist always on the right.
-- The 26 reactive designs, and the gradients behind the lyrics and at the top of albums, playlists and artists.
-- Artist pages with photos and a biography.
-- A smoother mouse wheel, and playback commands that go ahead of everything else.
-- An installer in English and Spanish.
+- Una distribución más parecida a la de Spotify, con la portada y el artista siempre a la derecha.
+- Los 26 diseños reactivos, los degradados de la letra y los de las cabeceras de álbumes, listas y artistas.
+- Las páginas de artista con fotos y biografía.
+- Una rueda del mouse más suave y órdenes de reproducción que pasan antes que todo lo demás.
+- Un instalador en español e inglés.
 
-Spotifast also runs on Linux and macOS, and includes MilkDrop. If you need those, it is the one to choose.
+Spotifast funciona además en Linux y macOS, y trae MilkDrop. Si necesitas eso, es tu opción.
 
-## Install
+## Instalar
 
-You need Windows 10 or 11, 64-bit, **Spotify Premium** and the [Spotify app](https://www.spotify.com/download/windows/), which is used only once, to turn on the sound.
+Necesitas Windows 10 u 11 de 64 bits, **Spotify Premium** y la [app de Spotify](https://www.spotify.com/download/windows/), que se usa solo una vez para activar el sonido.
 
-1. Download [`Latify-Setup-1.0.0.exe`](https://github.com/fv-nks/latify/releases/latest) and open it. It needs no administrator rights.
-2. The installer has no paid signature, so Windows may say **Windows protected your PC**. If you downloaded it from this page, choose **More info**, then **Run anyway**.
-3. Open Latify and follow [How to connect](docs/connect.md). It takes about five minutes, once.
+1. Descarga [`Latify-Setup-1.0.0.exe`](https://github.com/fv-nks/latify/releases/latest) y ábrelo. No pide permisos de administrador.
+2. El instalador no tiene una firma pagada, así que Windows puede decir **Windows protegió su PC**. Si lo bajaste desde esta página, elige **Más información** y después **Ejecutar de todas formas**.
+3. Abre Latify y sigue la guía de [cómo conectarlo](docs/conectar.md). Toma unos cinco minutos, una sola vez.
 
-To uninstall it, open **Settings > Apps** in Windows, find Latify and choose **Uninstall**.
+Para desinstalarlo, abre **Configuración > Aplicaciones** en Windows, busca Latify y elige **Desinstalar**.
 
-## Use it
+## Usarlo
 
-| Key | What it does |
+| Tecla | Qué hace |
 |---|---|
-| `Space` | Play or pause |
-| `Ctrl` + `→` / `Ctrl` + `←` | Next or previous song |
-| `Ctrl` + `↑` / `Ctrl` + `↓` | Volume up or down |
-| `F` | Open or close full screen |
-| `V` | In full screen, leave only the design, without cover or lyrics |
-| `N` | In full screen, go to the next design |
-| `L` | Show the lyrics |
-| `Ctrl` + `F` | Search |
-| `?` | See more shortcuts |
+| `Espacio` | Reproducir o pausar |
+| `Ctrl` + `→` / `Ctrl` + `←` | Canción siguiente o anterior |
+| `Ctrl` + `↑` / `Ctrl` + `↓` | Subir o bajar el volumen |
+| `F` | Abrir o cerrar la pantalla completa |
+| `V` | En pantalla completa, dejar solo el diseño, sin portada ni letra |
+| `N` | En pantalla completa, pasar al diseño siguiente |
+| `L` | Mostrar la letra |
+| `Ctrl` + `F` | Buscar |
+| `?` | Ver más atajos |
 
-Something fails? Look at [the list of problems](docs/connect.md#if-something-fails) and, if yours is not there, [report it here](https://github.com/fv-nks/latify/issues). That page is public: leave out your Soloist key, your Client ID and your email.
+¿Algo falla? Revisa [la tabla de problemas](docs/conectar.md#si-algo-falla) y, si no está ahí, [cuéntalo aquí](https://github.com/fv-nks/latify/issues). Esa página es pública: no pongas tu clave de Soloist, tu Client ID ni tu correo.
 
-## Open source
+## Código abierto
 
-Latify is open source under the [MIT](LICENSE) license: you can use it, study it, change it and share it, in your own projects too. You only have to keep the license notice.
+Latify es de código abierto, con licencia [MIT](LICENSE): puedes usarlo, estudiarlo, cambiarlo y compartirlo, también en tus propios proyectos. Solo tienes que conservar el aviso de la licencia.
 
-To build it you need Git, Rust 1.98.0 for `x86_64-pc-windows-gnu` and MinGW-w64 UCRT:
+Para compilarlo necesitas Git, Rust 1.98.0 para `x86_64-pc-windows-gnu` y MinGW-w64 UCRT:
 
 ```powershell
 git clone https://github.com/fv-nks/latify.git
@@ -94,17 +96,17 @@ cd latify
 cargo build --release --locked --no-default-features --bin spotifast
 ```
 
-The program is `target\release\spotifast.exe`; inside, the package keeps Spotifast's name. [LATIFY.md](LATIFY.md) explains how it is made and how to try it without an account (in Spanish), and [CONTRIBUTING.md](CONTRIBUTING.md) how to propose a change.
+El programa queda en `target\release\spotifast.exe`; por dentro, el paquete conserva el nombre de Spotifast. [LATIFY.md](LATIFY.md) explica cómo está hecho y cómo probarlo sin una cuenta, y [CONTRIBUTING.md](CONTRIBUTING.md), cómo proponer un cambio. Puedes escribir en español o en inglés.
 
-## Privacy and limits
+## Privacidad y límites
 
-- Latify has no server and no analytics. Your sign-in and your key are kept in the Windows credential store; your settings and history, on your computer. It talks to Spotify, to the lyrics services you leave on, and to GitHub to look for new versions.
-- The designs listen only to the sound of Spotify's player and turn it into a few numbers in memory. It is not recorded, saved or sent.
-- Lossless depends on your account, your country and the song.
-- Artist photos and friend activity use Spotify services that are not public and can change without notice. Read [its terms](https://developer.spotify.com/terms) and decide for yourself.
+- Latify no tiene servidor ni estadísticas. Tu sesión y tu clave se guardan en el almacén de credenciales de Windows; tus ajustes y tu historial, en tu computador. Se comunica con Spotify, con los servicios de letras que dejes activos y con GitHub para ver si hay una versión nueva.
+- Los diseños escuchan solo el sonido del reproductor de Spotify y lo convierten en unos pocos números en memoria. No se graba, no se guarda ni se envía.
+- El audio sin pérdida depende de tu cuenta, tu país y la canción.
+- Las fotos de los artistas y la actividad de tus amigos usan servicios de Spotify que no son públicos y pueden cambiar sin aviso. Lee [sus condiciones](https://developer.spotify.com/terms) y decide tú.
 
-## Credits
+## Créditos
 
-Based on [Spotifast](https://github.com/crmne/spotifast) by Carmine Paolino (MIT). Fonts and icons: [Figtree](https://github.com/erikdkennedy/figtree), Inter, Noto Emoji and [Lucide](https://lucide.dev), each with its license included. [Soloist](https://developer.spotify.com/documentation/soloist) is Spotify's own program and is downloaded from Spotify.
+Basado en [Spotifast](https://github.com/crmne/spotifast), de Carmine Paolino (MIT). Fuentes e iconos: [Figtree](https://github.com/erikdkennedy/figtree), Inter, Noto Emoji y [Lucide](https://lucide.dev), cada uno con su licencia incluida. [Soloist](https://developer.spotify.com/documentation/soloist) es un programa de Spotify y se descarga desde Spotify.
 
-Latify is not affiliated with, endorsed by or supported by Spotify or Spotifast. Spotify is a trademark of Spotify AB.
+Latify no está afiliado a Spotify ni a Spotifast, y ninguno de los dos lo respalda. Spotify es una marca de Spotify AB.

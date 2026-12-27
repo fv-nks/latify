@@ -2,7 +2,7 @@
 
 Latify es una edición personal de [Spotifast 0.18.0](https://github.com/crmne/spotifast/tree/v0.18.0), basada en el commit `fbda30df6d74`. La aplicación de escritorio usa Rust, egui y OpenGL. El audio en este equipo se pidió a Spotify Soloist, un proceso que distribuye Spotify por separado. Latify no está afiliado a Spotify.
 
-Este documento es para quien quiera leer o cambiar el código. Para instalarlo y conectarlo, mira [README.es.md](README.es.md) y [docs/conectar.md](docs/conectar.md).
+Este documento es para quien quiera leer o cambiar el código. Para instalarlo y conectarlo, mira [README.md](README.md) y [docs/conectar.md](docs/conectar.md).
 
 ## Dónde guarda sus datos
 
